@@ -1,0 +1,6 @@
+{
+  "name": "QREZA Visitor",
+  "description": "صفحة الزائر العامة للتواصل مع مالك السيارة وإرسال التنبيهات الفورية عبر رمز QR في منصة QREZA.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

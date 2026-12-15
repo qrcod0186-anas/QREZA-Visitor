@@ -1,0 +1,177 @@
+import {ShieldAlert} from 'lucide-react';
+import {useEffect, useRef, useState} from 'react';
+
+interface TurnstileApi {
+  render: (
+    container: HTMLElement,
+    options: {
+      sitekey: string;
+      language?: string;
+      theme?: 'light' | 'dark' | 'auto';
+      callback?: (token: string) => void;
+      'expired-callback'?: () => void;
+      'error-callback'?: () => void;
+    }
+  ) => string;
+  remove: (widgetId: string) => void;
+  reset: (widgetId: string) => void;
+}
+
+declare global {
+  interface Window {
+    turnstile?: TurnstileApi;
+  }
+}
+
+interface TurnstileWidgetProps {
+  resetNonce: number;
+  onTokenChange: (token: string | null) => void;
+}
+
+const TURNSTILE_SCRIPT_ID = 'cf-turnstile-script';
+
+export function TurnstileWidget({resetNonce, onTokenChange}: TurnstileWidgetProps) {
+  const siteKey = (import.meta.env.VITE_TURNSTILE_SITE_KEY || '').trim();
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const widgetIdRef = useRef<string | null>(null);
+  const onTokenChangeRef = useRef(onTokenChange);
+  onTokenChangeRef.current = onTokenChange;
+
+  const [widgetError, setWidgetError] = useState(false);
+
+  useEffect(() => {
+    if (!siteKey) {
+      onTokenChangeRef.current(null);
+      return;
+    }
+
+    let cancelled = false;
+
+    const renderWidget = () => {
+      if (cancelled || !containerRef.current || !window.turnstile) {
+        return;
+      }
+
+      if (widgetIdRef.current) {
+        try {
+          window.turnstile.remove(widgetIdRef.current);
+        } catch {
+          // Ignore cleanup errors
+        }
+        widgetIdRef.current = null;
+      }
+
+      setWidgetError(false);
+      onTokenChangeRef.current(null);
+
+      widgetIdRef.current = window.turnstile.render(containerRef.current, {
+        sitekey: siteKey,
+        language: 'ar',
+        theme: 'light',
+        callback: (token: string) => {
+          if (!cancelled) {
+            setWidgetError(false);
+            onTokenChangeRef.current(token);
+          }
+        },
+        'expired-callback': () => {
+          if (!cancelled) {
+            onTokenChangeRef.current(null);
+          }
+        },
+        'error-callback': () => {
+          if (!cancelled) {
+            setWidgetError(true);
+            onTokenChangeRef.current(null);
+          }
+        },
+      });
+    };
+
+    if (window.turnstile) {
+      renderWidget();
+    } else {
+      let script = document.getElementById(TURNSTILE_SCRIPT_ID) as HTMLScriptElement | null;
+      const handleLoad = () => renderWidget();
+      const handleError = () => {
+        if (!cancelled) {
+          setWidgetError(true);
+        }
+      };
+
+      if (!script) {
+        script = document.createElement('script');
+        script.id = TURNSTILE_SCRIPT_ID;
+        script.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
+        script.async = true;
+        script.defer = true;
+        script.referrerPolicy = 'no-referrer';
+        document.head.appendChild(script);
+      }
+
+      script.addEventListener('load', handleLoad);
+      script.addEventListener('error', handleError);
+
+      return () => {
+        cancelled = true;
+        script?.removeEventListener('load', handleLoad);
+        script?.removeEventListener('error', handleError);
+        if (widgetIdRef.current && window.turnstile) {
+          try {
+            window.turnstile.remove(widgetIdRef.current);
+          } catch {
+            // Ignore cleanup errors
+          }
+          widgetIdRef.current = null;
+        }
+      };
+    }
+
+    return () => {
+      cancelled = true;
+      if (widgetIdRef.current && window.turnstile) {
+        try {
+          window.turnstile.remove(widgetIdRef.current);
+        } catch {
+          // Ignore cleanup errors
+        }
+        widgetIdRef.current = null;
+      }
+    };
+  }, [siteKey]);
+
+  useEffect(() => {
+    if (resetNonce > 0 && widgetIdRef.current && window.turnstile) {
+      onTokenChangeRef.current(null);
+      try {
+        window.turnstile.reset(widgetIdRef.current);
+      } catch {
+        // Ignore reset errors
+      }
+    }
+  }, [resetNonce]);
+
+  if (!siteKey) {
+    return (
+      <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-3.5 text-xs leading-relaxed text-amber-900">
+        <div className="flex items-start gap-2.5">
+          <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" aria-hidden="true" />
+          <span>
+            التحقق الأمني عبر Turnstile غير مفعّل في إعدادات النشر الحالية، لذا يتعذر إتمام الإرسال حتى ربط مفتاح التحقق العام.
+          </span>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-2">
+      <div ref={containerRef} className="min-h-[65px] overflow-x-auto" />
+      {widgetError && (
+        <p className="text-xs text-red-700">
+          تعذر تحميل التحقق الأمني، يُرجى التحقق من الاتصال وإعادة المحاولة.
+        </p>
+      )}
+    </div>
+  );
+}
