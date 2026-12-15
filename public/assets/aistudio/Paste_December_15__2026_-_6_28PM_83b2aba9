@@ -1,0 +1,1629 @@
+
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0" />
+  <meta name="theme-color" content="#101010" />
+  <title>QREZA | CAR VISITOR — Smart Vehicle Communication</title>
+
+  <!-- Google Fonts: Tajawal & Cairo for Arabic, Cinzel & Plus Jakarta Sans for English Brand Identity -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&family=Tajawal:wght@400;500;700;800&display=swap" rel="stylesheet" />
+
+  <style>
+    /* ==========================================================================
+       1. DESIGN TOKENS & CSS VARIABLES (Ready for React / CSS Modules / Tailwind)
+       ========================================================================== */
+    :root {
+      /* Core Luxury Palette */
+      --bg-primary: #101010;
+      --bg-elevated: #161616;
+      --bg-card: #1D1D1D;
+      --bg-card-hover: #242424;
+      --bg-input: #141414;
+
+      /* Gold Accents */
+      --gold-primary: #D4AF62;
+      --gold-light: #E8CD8C;
+      --gold-muted: rgba(212, 175, 98, 0.14);
+      --gold-border: rgba(212, 175, 98, 0.22);
+      --gold-border-strong: rgba(212, 175, 98, 0.55);
+
+      /* Typography Colors */
+      --text-primary: #F2F0EB;
+      --text-secondary: #9A968F;
+      --text-muted: #6E6A63;
+      --text-on-gold: #101010;
+
+      /* Semantic Status Colors (Understated Luxury Tones) */
+      --status-success: #4E9F72;
+      --status-success-bg: rgba(78, 159, 114, 0.12);
+      --status-warning: #D4AF62;
+      --status-error: #C95B5B;
+
+      /* Borders & Shadows */
+      --border-subtle: rgba(255, 255, 255, 0.06);
+      --shadow-card: 0 12px 32px -8px rgba(0, 0, 0, 0.65);
+      --shadow-gold-glow: 0 0 40px -10px rgba(212, 175, 98, 0.18);
+
+      /* Radii & Spacing */
+      --radius-sm: 10px;
+      --radius-md: 14px;
+      --radius-lg: 20px;
+      --radius-full: 9999px;
+
+      /* Transitions */
+      --ease-luxury: cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    /* ==========================================================================
+       2. BASE RESET & TYPOGRAPHY
+       ========================================================================== */
+    *, *::before, *::after {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    html {
+      font-size: 16px;
+      scroll-behavior: smooth;
+      background-color: var(--bg-primary);
+      color: var(--text-primary);
+    }
+
+    body {
+      font-family: 'Tajawal', -apple-system, BlinkMacSystemFont, sans-serif;
+      background-color: var(--bg-primary);
+      color: var(--text-primary);
+      line-height: 1.6;
+      min-height: 100vh;
+      overflow-x: hidden;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      /* Subtle ambient top light */
+      background-image: radial-gradient(
+        circle at 50% 0%,
+        rgba(212, 175, 98, 0.07) 0%,
+        rgba(16, 16, 16, 0) 52%
+      );
+    }
+
+    /* English Brand Typography Utility */
+    .font-brand {
+      font-family: 'Cinzel', serif;
+      letter-spacing: 0.18em;
+    }
+
+    .font-en {
+      font-family: 'Plus Jakarta Sans', sans-serif;
+      letter-spacing: 0.14em;
+    }
+
+    /* ==========================================================================
+       3. APP SHELL & RESPONSIVE CONTAINER
+       ========================================================================== */
+    .app-shell {
+      width: 100%;
+      max-width: 500px;
+      min-height: 100vh;
+      padding: 0 18px 36px;
+      display: flex;
+      flex-direction: column;
+      position: relative;
+    }
+
+    @media (min-width: 640px) {
+      body {
+        padding: 24px 16px;
+      }
+      .app-shell {
+        min-height: auto;
+        border: 1px solid var(--border-subtle);
+        border-radius: 28px;
+        background-color: rgba(18, 18, 18, 0.85);
+        box-shadow: 0 24px 64px rgba(0, 0, 0, 0.85), 0 0 0 1px rgba(212, 175, 98, 0.08);
+        padding: 8px 26px 40px;
+      }
+    }
+
+    /* ==========================================================================
+       4. MINIMALIST HEADER
+       ========================================================================== */
+    .site-header {
+      padding: 24px 0 16px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+      border-bottom: 1px solid var(--border-subtle);
+      position: relative;
+    }
+
+    .brand-logo-wrap {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      direction: ltr;
+    }
+
+    .brand-emblem {
+      width: 24px;
+      height: 24px;
+      color: var(--gold-primary);
+      flex-shrink: 0;
+    }
+
+    .brand-wordmark {
+      font-size: 1.55rem;
+      font-weight: 700;
+      color: var(--text-primary);
+      background: linear-gradient(135deg, #F2F0EB 20%, #E8CD8C 65%, #D4AF62 100%);
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+      line-height: 1.1;
+    }
+
+    .brand-subtitle {
+      margin-top: 6px;
+      font-size: 0.68rem;
+      font-weight: 600;
+      color: var(--gold-primary);
+      text-transform: uppercase;
+      letter-spacing: 0.24em;
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .brand-subtitle::before,
+    .brand-subtitle::after {
+      content: '';
+      width: 14px;
+      height: 1px;
+      background: linear-gradient(90deg, transparent, var(--gold-border-strong));
+    }
+
+    .brand-subtitle::after {
+      background: linear-gradient(90deg, var(--gold-border-strong), transparent);
+    }
+
+    /* ==========================================================================
+       5. HERO / WELCOME SECTION & CUSTOM LUXURY VEHICLE ARTWORK
+       ========================================================================== */
+    .hero-section {
+      padding: 24px 0 20px;
+      text-align: center;
+      position: relative;
+    }
+
+    .vehicle-showcase {
+      position: relative;
+      width: 100%;
+      height: 158px;
+      margin: 0 auto 14px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      border-radius: var(--radius-lg);
+      background: radial-gradient(ellipse at 50% 60%, rgba(212, 175, 98, 0.12) 0%, rgba(22, 22, 22, 0.55) 68%, transparent 100%);
+      border: 1px solid rgba(212, 175, 98, 0.14);
+      overflow: hidden;
+    }
+
+    /* Subtle calm breathing ambient light */
+    .ambient-beam {
+      position: absolute;
+      top: -30%;
+      left: 50%;
+      transform: translateX(-50%);
+      width: 75%;
+      height: 110%;
+      background: radial-gradient(circle, rgba(232, 205, 140, 0.12) 0%, transparent 70%);
+      pointer-events: none;
+      animation: calmPulse 6s ease-in-out infinite;
+    }
+
+    @keyframes calmPulse {
+      0%, 100% { opacity: 0.65; transform: translateX(-50%) scale(0.98); }
+      50% { opacity: 1; transform: translateX(-50%) scale(1.04); }
+    }
+
+    .vehicle-silhouette-svg {
+      width: 78%;
+      max-width: 265px;
+      height: auto;
+      position: relative;
+      z-index: 2;
+      filter: drop-shadow(0 10px 20px rgba(0, 0, 0, 0.85));
+    }
+
+    .demo-pill-badge {
+      position: absolute;
+      top: 10px;
+      left: 12px;
+      font-size: 0.68rem;
+      font-weight: 500;
+      color: var(--text-secondary);
+      background: rgba(16, 16, 16, 0.78);
+      border: 1px solid var(--border-subtle);
+      padding: 3px 9px;
+      border-radius: var(--radius-full);
+      backdrop-filter: blur(6px);
+      z-index: 3;
+    }
+
+    .hero-title {
+      font-size: 1.55rem;
+      font-weight: 800;
+      color: var(--text-primary);
+      margin-bottom: 6px;
+      letter-spacing: -0.01em;
+    }
+
+    .hero-description {
+      font-size: 0.95rem;
+      color: var(--text-secondary);
+      max-width: 360px;
+      margin: 0 auto;
+      line-height: 1.65;
+    }
+
+    /* ==========================================================================
+       6. VEHICLE IDENTITY CARD
+       ========================================================================== */
+    .vehicle-card {
+      background-color: var(--bg-card);
+      border: 1px solid var(--gold-border);
+      border-radius: var(--radius-lg);
+      padding: 18px 20px;
+      margin-bottom: 26px;
+      box-shadow: var(--shadow-card);
+      position: relative;
+      overflow: hidden;
+    }
+
+    /* Top subtle hairline gold highlight */
+    .vehicle-card::before {
+      content: '';
+      position: absolute;
+      top: 0;
+      left: 18%;
+      right: 18%;
+      height: 1px;
+      background: linear-gradient(90deg, transparent, var(--gold-primary), transparent);
+      opacity: 0.65;
+    }
+
+    .vehicle-card-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 14px;
+      padding-bottom: 10px;
+      border-bottom: 1px solid var(--border-subtle);
+    }
+
+    .vehicle-card-label {
+      font-size: 0.78rem;
+      font-weight: 700;
+      color: var(--gold-primary);
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .privacy-tag {
+      font-size: 0.72rem;
+      color: var(--text-secondary);
+      background: rgba(255, 255, 255, 0.04);
+      padding: 3px 9px;
+      border-radius: var(--radius-full);
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+    }
+
+    .vehicle-specs-grid {
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 12px;
+    }
+
+    .spec-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .spec-key {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 0.86rem;
+      color: var(--text-secondary);
+    }
+
+    .spec-key svg {
+      width: 17px;
+      height: 17px;
+      color: var(--gold-primary);
+      opacity: 0.85;
+      flex-shrink: 0;
+    }
+
+    .spec-val {
+      font-size: 0.92rem;
+      font-weight: 700;
+      color: var(--text-primary);
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .color-swatch {
+      width: 13px;
+      height: 13px;
+      border-radius: 50%;
+      background: radial-gradient(circle at 35% 35%, #3c3c3c, #090909);
+      border: 1.5px solid var(--gold-primary);
+      display: inline-block;
+    }
+
+    /* Masked License Plate Styling */
+    .plate-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      background: #141414;
+      border: 1px solid rgba(212, 175, 98, 0.35);
+      border-radius: 8px;
+      padding: 4px 10px;
+      font-size: 0.88rem;
+      font-weight: 700;
+      color: var(--gold-light);
+      letter-spacing: 0.04em;
+    }
+
+    .plate-mask-dots {
+      color: var(--text-muted);
+      letter-spacing: 2px;
+      font-size: 0.8rem;
+    }
+
+    /* ==========================================================================
+       7. ALERTS SECTION & TOUCH-FRIENDLY OPTION CARDS
+       ========================================================================== */
+    .alerts-section {
+      flex: 1;
+    }
+
+    .section-heading-wrap {
+      margin-bottom: 16px;
+    }
+
+    .section-title {
+      font-size: 1.22rem;
+      font-weight: 800;
+      color: var(--text-primary);
+      margin-bottom: 3px;
+    }
+
+    .section-subtitle {
+      font-size: 0.84rem;
+      color: var(--text-secondary);
+    }
+
+    .alert-options-grid {
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 11px;
+    }
+
+    .alert-option-btn {
+      width: 100%;
+      min-height: 64px;
+      background-color: var(--bg-card);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-md);
+      padding: 14px 16px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      text-align: right;
+      color: var(--text-primary);
+      font-family: inherit;
+      cursor: pointer;
+      transition:
+        transform 0.25s var(--ease-luxury),
+        background-color 0.25s var(--ease-luxury),
+        border-color 0.25s var(--ease-luxury),
+        box-shadow 0.25s var(--ease-luxury);
+    }
+
+    .alert-option-btn:hover {
+      background-color: var(--bg-card-hover);
+      border-color: var(--gold-border);
+      transform: translateY(-1px);
+    }
+
+    .alert-option-btn:active {
+      transform: scale(0.985);
+    }
+
+    .alert-option-btn.is-selected {
+      background: linear-gradient(135deg, rgba(212, 175, 98, 0.13) 0%, rgba(29, 29, 29, 0.98) 100%);
+      border-color: var(--gold-primary);
+      box-shadow: 0 8px 24px -6px rgba(212, 175, 98, 0.18);
+    }
+
+    .option-main {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+    }
+
+    .option-icon-box {
+      width: 42px;
+      height: 42px;
+      border-radius: 12px;
+      background: rgba(212, 175, 98, 0.08);
+      border: 1px solid rgba(212, 175, 98, 0.18);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: var(--gold-primary);
+      flex-shrink: 0;
+      transition: all 0.25s var(--ease-luxury);
+    }
+
+    .alert-option-btn.is-selected .option-icon-box {
+      background: var(--gold-primary);
+      color: var(--text-on-gold);
+      border-color: var(--gold-light);
+    }
+
+    .option-icon-box svg {
+      width: 21px;
+      height: 21px;
+    }
+
+    .option-text-group {
+      display: flex;
+      flex-direction: column;
+    }
+
+    .option-title {
+      font-size: 0.98rem;
+      font-weight: 700;
+      color: var(--text-primary);
+      line-height: 1.3;
+    }
+
+    .option-hint {
+      font-size: 0.78rem;
+      color: var(--text-secondary);
+      margin-top: 2px;
+    }
+
+    .option-chevron {
+      width: 18px;
+      height: 18px;
+      color: var(--text-muted);
+      transition: transform 0.3s var(--ease-luxury), color 0.3s var(--ease-luxury);
+      flex-shrink: 0;
+    }
+
+    .alert-option-btn.is-selected .option-chevron {
+      color: var(--gold-primary);
+      transform: rotate(-90deg);
+    }
+
+    /* ==========================================================================
+       8. INTERACTIVE DEMO ALERT COMPOSER PANEL
+       ========================================================================== */
+    .composer-wrapper {
+      display: grid;
+      grid-template-rows: 0fr;
+      opacity: 0;
+      margin-top: 0;
+      transition:
+        grid-template-rows 0.38s var(--ease-luxury),
+        opacity 0.32s var(--ease-luxury),
+        margin-top 0.38s var(--ease-luxury);
+    }
+
+    .composer-wrapper.is-open {
+      grid-template-rows: 1fr;
+      opacity: 1;
+      margin-top: 18px;
+    }
+
+    .composer-inner {
+      overflow: hidden;
+    }
+
+    .composer-card {
+      background-color: var(--bg-card);
+      border: 1px solid var(--gold-border-strong);
+      border-radius: var(--radius-lg);
+      padding: 20px 18px;
+      box-shadow: var(--shadow-card), var(--shadow-gold-glow);
+    }
+
+    .composer-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 14px;
+    }
+
+    .composer-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 0.82rem;
+      font-weight: 700;
+      color: var(--gold-light);
+    }
+
+    .composer-close-btn {
+      background: rgba(255, 255, 255, 0.05);
+      border: 1px solid var(--border-subtle);
+      color: var(--text-secondary);
+      width: 30px;
+      height: 30px;
+      border-radius: 50%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      transition: all 0.2s ease;
+    }
+
+    .composer-close-btn:hover {
+      color: var(--text-primary);
+      border-color: var(--gold-border);
+    }
+
+    /* Contextual Quick Chips */
+    .quick-details-block {
+      margin-bottom: 16px;
+    }
+
+    .field-label {
+      display: block;
+      font-size: 0.82rem;
+      font-weight: 600;
+      color: var(--text-secondary);
+      margin-bottom: 8px;
+    }
+
+    .chips-container {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    .detail-chip {
+      background: var(--bg-input);
+      border: 1px solid var(--border-subtle);
+      color: var(--text-secondary);
+      font-family: inherit;
+      font-size: 0.8rem;
+      font-weight: 500;
+      padding: 7px 12px;
+      border-radius: var(--radius-full);
+      cursor: pointer;
+      transition: all 0.2s var(--ease-luxury);
+    }
+
+    .detail-chip:hover {
+      border-color: var(--gold-border);
+      color: var(--text-primary);
+    }
+
+    .detail-chip.is-active {
+      background: var(--gold-muted);
+      border-color: var(--gold-primary);
+      color: var(--gold-light);
+      font-weight: 700;
+    }
+
+    /* Message Textarea */
+    .message-field-block {
+      margin-bottom: 16px;
+    }
+
+    .luxury-textarea {
+      width: 100%;
+      min-height: 94px;
+      background-color: var(--bg-input);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-md);
+      padding: 12px 14px;
+      color: var(--text-primary);
+      font-family: inherit;
+      font-size: 0.92rem;
+      line-height: 1.55;
+      resize: vertical;
+      transition: border-color 0.2s ease, box-shadow 0.2s ease;
+    }
+
+    .luxury-textarea::placeholder {
+      color: var(--text-muted);
+    }
+
+    .luxury-textarea:focus {
+      outline: none;
+      border-color: var(--gold-primary);
+      box-shadow: 0 0 0 3px rgba(212, 175, 98, 0.12);
+    }
+
+    .textarea-meta {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-top: 6px;
+      font-size: 0.74rem;
+      color: var(--text-muted);
+    }
+
+    /* ==========================================================================
+       9. MOCK CLOUDFLARE TURNSTILE PLACEHOLDER WIDGET
+       ========================================================================== */
+    .turnstile-slot {
+      background-color: #141414;
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-md);
+      padding: 12px 14px;
+      margin-bottom: 16px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      cursor: pointer;
+      user-select: none;
+      transition: border-color 0.25s ease;
+    }
+
+    .turnstile-slot:hover {
+      border-color: rgba(212, 175, 98, 0.3);
+    }
+
+    .turnstile-slot.is-verified {
+      border-color: rgba(78, 159, 114, 0.45);
+    }
+
+    .turnstile-left {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .turnstile-checkbox {
+      width: 24px;
+      height: 24px;
+      border-radius: 6px;
+      border: 1.5px solid var(--text-muted);
+      background: #1D1D1D;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      transition: all 0.2s ease;
+      flex-shrink: 0;
+    }
+
+    .turnstile-slot.is-verifying .turnstile-checkbox {
+      border-color: var(--gold-primary);
+    }
+
+    .turnstile-slot.is-verified .turnstile-checkbox {
+      background: var(--status-success);
+      border-color: var(--status-success);
+      color: #fff;
+    }
+
+    .spinner-ring {
+      width: 14px;
+      height: 14px;
+      border: 2px solid rgba(212, 175, 98, 0.25);
+      border-top-color: var(--gold-primary);
+      border-radius: 50%;
+      animation: spin 0.75s linear infinite;
+    }
+
+    @keyframes spin {
+      to { transform: rotate(360deg); }
+    }
+
+    .turnstile-label-group {
+      display: flex;
+      flex-direction: column;
+    }
+
+    .turnstile-title {
+      font-size: 0.84rem;
+      font-weight: 600;
+      color: var(--text-primary);
+    }
+
+    .turnstile-sub {
+      font-size: 0.68rem;
+      color: var(--text-muted);
+    }
+
+    .turnstile-brand {
+      display: flex;
+      flex-direction: column;
+      align-items: flex-end;
+      text-align: left;
+      direction: ltr;
+    }
+
+    .cf-word {
+      font-family: 'Plus Jakarta Sans', sans-serif;
+      font-size: 0.68rem;
+      font-weight: 700;
+      color: var(--text-secondary);
+      letter-spacing: 0.04em;
+    }
+
+    .cf-privacy {
+      font-size: 0.6rem;
+      color: var(--text-muted);
+    }
+
+    /* Validation Message */
+    .form-feedback-msg {
+      font-size: 0.8rem;
+      color: var(--status-error);
+      margin-bottom: 12px;
+      display: none;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .form-feedback-msg.is-visible {
+      display: flex;
+    }
+
+    /* Submit CTA Button */
+    .submit-alert-btn {
+      width: 100%;
+      min-height: 54px;
+      border: none;
+      border-radius: var(--radius-md);
+      background: linear-gradient(135deg, var(--gold-light) 0%, var(--gold-primary) 100%);
+      color: var(--text-on-gold);
+      font-family: inherit;
+      font-size: 1rem;
+      font-weight: 800;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 10px;
+      cursor: pointer;
+      box-shadow: 0 8px 20px -4px rgba(212, 175, 98, 0.35);
+      transition: transform 0.2s var(--ease-luxury), filter 0.2s ease, box-shadow 0.2s ease;
+    }
+
+    .submit-alert-btn:hover {
+      filter: brightness(1.05);
+      box-shadow: 0 10px 26px -4px rgba(212, 175, 98, 0.45);
+    }
+
+    .submit-alert-btn:active {
+      transform: scale(0.985);
+    }
+
+    .submit-alert-btn svg {
+      width: 19px;
+      height: 19px;
+    }
+
+    /* ==========================================================================
+       10. LOCAL DEMO SUCCESS STATE PANEL
+       ========================================================================== */
+    .demo-success-card {
+      display: none;
+      background: var(--bg-card);
+      border: 1px solid rgba(78, 159, 114, 0.4);
+      border-radius: var(--radius-lg);
+      padding: 26px 20px;
+      text-align: center;
+      margin-top: 18px;
+      animation: fadeSlideUp 0.4s var(--ease-luxury);
+    }
+
+    .demo-success-card.is-visible {
+      display: block;
+    }
+
+    @keyframes fadeSlideUp {
+      from { opacity: 0; transform: translateY(10px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+
+    .success-icon-circle {
+      width: 54px;
+      height: 54px;
+      border-radius: 50%;
+      background: var(--status-success-bg);
+      border: 1px solid rgba(78, 159, 114, 0.45);
+      color: var(--status-success);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      margin: 0 auto 14px;
+    }
+
+    .success-title {
+      font-size: 1.15rem;
+      font-weight: 800;
+      color: var(--text-primary);
+      margin-bottom: 6px;
+    }
+
+    .success-desc {
+      font-size: 0.88rem;
+      color: var(--text-secondary);
+      margin-bottom: 14px;
+      line-height: 1.6;
+    }
+
+    .demo-summary-box {
+      background: #141414;
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-md);
+      padding: 12px 14px;
+      text-align: right;
+      font-size: 0.82rem;
+      color: var(--text-secondary);
+      margin-bottom: 16px;
+    }
+
+    .demo-summary-box strong {
+      color: var(--gold-light);
+      display: block;
+      margin-bottom: 4px;
+    }
+
+    .reset-demo-btn {
+      background: transparent;
+      border: 1px solid var(--gold-border-strong);
+      color: var(--gold-light);
+      font-family: inherit;
+      font-size: 0.88rem;
+      font-weight: 700;
+      padding: 10px 20px;
+      border-radius: var(--radius-full);
+      cursor: pointer;
+      transition: all 0.2s ease;
+    }
+
+    .reset-demo-btn:hover {
+      background: var(--gold-muted);
+    }
+
+    /* ==========================================================================
+       11. MINIMALIST FOOTER
+       ========================================================================== */
+    .site-footer {
+      margin-top: 34px;
+      padding-top: 20px;
+      border-top: 1px solid var(--border-subtle);
+      text-align: center;
+    }
+
+    .footer-brand {
+      font-size: 1.05rem;
+      font-weight: 700;
+      color: var(--gold-primary);
+      margin-bottom: 4px;
+    }
+
+    .footer-tagline {
+      font-size: 0.72rem;
+      color: var(--text-secondary);
+      letter-spacing: 0.16em;
+      text-transform: uppercase;
+      margin-bottom: 10px;
+    }
+
+    .footer-disclaimer {
+      font-size: 0.72rem;
+      color: var(--text-muted);
+    }
+  </style>
+</head>
+<body>
+
+  <main class="app-shell" id="qreza-visitor-app">
+    <!-- =====================================================================
+         1. MINIMALIST HEADER
+         ===================================================================== -->
+    <header class="site-header">
+      <div class="brand-logo-wrap" aria-label="QREZA">
+        <!-- Minimalist Luxury Emblem SVG -->
+        <svg class="brand-emblem" viewBox="0 0 28 28" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+          <rect x="3" y="3" width="22" height="22" rx="6" stroke="currentColor" stroke-width="1.6"/>
+          <path d="M9 9H13V13H9V9Z" fill="currentColor"/>
+          <path d="M15 9H19V13H15V9Z" stroke="currentColor" stroke-width="1.5"/>
+          <path d="M9 15H13V19H9V15Z" stroke="currentColor" stroke-width="1.5"/>
+          <path d="M15.5 15.5L20 20" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+        </svg>
+        <span class="brand-wordmark font-brand">QREZA</span>
+      </div>
+      <div class="brand-subtitle font-en">CAR VISITOR</div>
+    </header>
+
+    <!-- =====================================================================
+         2. WELCOME HERO SECTION
+         ===================================================================== -->
+    <section class="hero-section" aria-labelledby="welcome-heading">
+      <div class="vehicle-showcase">
+        <span class="demo-pill-badge">معاينة واجهة تجريبية</span>
+        <div class="ambient-beam" aria-hidden="true"></div>
+
+        <!-- Custom Front-View Car & QR CAR Emblem SVG (Adapted from user artwork to Luxury Black & Gold) -->
+        <svg class="vehicle-silhouette-svg" viewBox="0 0 440 245" fill="none" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="شعار مقدمة السيارة QR CAR">
+          <defs>
+            <linearGradient id="goldOutline" x1="60" y1="20" x2="380" y2="175" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stop-color="#D4AF62" stop-opacity="0.45"/>
+              <stop offset="50%" stop-color="#E8CD8C" stop-opacity="0.95"/>
+              <stop offset="100%" stop-color="#D4AF62" stop-opacity="0.45"/>
+            </linearGradient>
+            <linearGradient id="windshieldTint" x1="220" y1="22" x2="220" y2="92" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stop-color="#2A2722"/>
+              <stop offset="100%" stop-color="#141414"/>
+            </linearGradient>
+            <linearGradient id="goldWordGrad" x1="220" y1="192" x2="355" y2="232" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stop-color="#F2DFAC"/>
+              <stop offset="50%" stop-color="#D4AF62"/>
+              <stop offset="100%" stop-color="#B89042"/>
+            </linearGradient>
+          </defs>
+
+          <!-- Windshield & Roofline -->
+          <path d="M128 24C152 17 288 17 312 24L344 82C265 78 175 78 96 82L128 24Z" fill="url(#windshieldTint)" stroke="url(#goldOutline)" stroke-width="2" stroke-linejoin="round"/>
+          <!-- Windshield Reflection Sweep -->
+          <path d="M132 27C162 21 255 21 298 26C240 36 185 55 135 80L104 80L132 27Z" fill="rgba(232, 205, 140, 0.08)"/>
+
+          <!-- Left Side Mirror -->
+          <path d="M95 79L68 74C61 73 57 78 58 84L61 91C63 94 68 95 74 94L91 92L95 79Z" fill="#1D1D1D" stroke="url(#goldOutline)" stroke-width="1.8" stroke-linejoin="round"/>
+          <line x1="62" y1="84" x2="77" y2="85" stroke="#E8CD8C" stroke-width="1.3" stroke-linecap="round"/>
+
+          <!-- Right Side Mirror -->
+          <path d="M345 79L372 74C379 73 383 78 382 84L379 91C377 94 372 95 366 94L349 92L345 79Z" fill="#1D1D1D" stroke="url(#goldOutline)" stroke-width="1.8" stroke-linejoin="round"/>
+          <line x1="378" y1="84" x2="363" y2="85" stroke="#E8CD8C" stroke-width="1.3" stroke-linecap="round"/>
+
+          <!-- Hood & Fender Crease Lines -->
+          <path d="M90 88C84 94 81 101 80 108" stroke="url(#goldOutline)" stroke-width="1.8" stroke-linecap="round"/>
+          <path d="M350 88C356 94 359 101 360 108" stroke="url(#goldOutline)" stroke-width="1.8" stroke-linecap="round"/>
+          <path d="M112 91L142 128L128 119L105 93Z" fill="rgba(212, 175, 98, 0.14)" stroke="rgba(212, 175, 98, 0.55)" stroke-width="1.2"/>
+          <path d="M328 91L298 128L312 119L335 93Z" fill="rgba(212, 175, 98, 0.14)" stroke="rgba(212, 175, 98, 0.55)" stroke-width="1.2"/>
+
+          <!-- Left Headlight Assembly -->
+          <path d="M84 123L146 135L156 158L114 162C96 162 84 152 82 138L84 123Z" fill="#171717" stroke="url(#goldOutline)" stroke-width="1.9" stroke-linejoin="round"/>
+          <path d="M89 139C92 150 102 155 117 155L149 152" stroke="#E8CD8C" stroke-width="2" stroke-linecap="round"/>
+
+          <!-- Right Headlight Assembly -->
+          <path d="M356 123L294 135L284 158L326 162C344 162 356 152 358 138L356 123Z" fill="#171717" stroke="url(#goldOutline)" stroke-width="1.9" stroke-linejoin="round"/>
+          <path d="M351 139C348 150 338 155 323 155L291 152" stroke="#E8CD8C" stroke-width="2" stroke-linecap="round"/>
+
+          <!-- Center Front Grille -->
+          <path d="M154 136H286L268 175H172L154 136Z" fill="#141414" stroke="url(#goldOutline)" stroke-width="1.9" stroke-linejoin="round"/>
+          <line x1="160" y1="145" x2="280" y2="145" stroke="rgba(212, 175, 98, 0.45)" stroke-width="1.5"/>
+          <line x1="164" y1="154" x2="276" y2="154" stroke="rgba(212, 175, 98, 0.45)" stroke-width="1.5"/>
+          <line x1="168" y1="163" x2="272" y2="163" stroke="rgba(212, 175, 98, 0.45)" stroke-width="1.5"/>
+
+          <!-- Bottom Typography: "QR" (Outlined Luxury Dark) + "CAR" (Metallic Gold) -->
+          <g transform="translate(0, 4)">
+            <text x="148" y="226" text-anchor="middle" font-family="'Plus Jakarta Sans', sans-serif" font-weight="800" font-size="38" letter-spacing="3" fill="#161616" stroke="rgba(212, 175, 98, 0.5)" stroke-width="1.3">QR</text>
+            <text x="278" y="226" text-anchor="middle" font-family="'Plus Jakarta Sans', sans-serif" font-weight="800" font-size="38" letter-spacing="3" fill="url(#goldWordGrad)">CAR</text>
+          </g>
+        </svg>
+      </div>
+
+      <h1 class="hero-title" id="welcome-heading">مرحباً بك</h1>
+      <p class="hero-description">
+        هذه الصفحة تتيح لك التواصل مع صاحب السيارة بسهولة وخصوصية
+      </p>
+    </section>
+
+    <!-- =====================================================================
+         3. VEHICLE INFO CARD (DEMO DATA - ZERO PERSONAL INFO)
+         ===================================================================== -->
+    <section class="vehicle-card" aria-label="بيانات المركبة">
+      <div class="vehicle-card-header">
+        <span class="vehicle-card-label">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+          </svg>
+          بطاقة تعريف المركبة
+        </span>
+        <span class="privacy-tag">
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <rect x="3" y="11" width="18" height="11" rx="2" ry="2"/>
+            <path d="M7 11V7a5 5 0 0 1 10 0v4"/>
+          </svg>
+          خصوصية محمية
+        </span>
+      </div>
+
+      <div class="vehicle-specs-grid">
+        <!-- Vehicle Model / Type -->
+        <div class="spec-row">
+          <span class="spec-key">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+              <path d="M19 17h2c.6 0 1-.4 1-1v-3c0-.9-.7-1.7-1.5-1.9C18.7 10.6 16 10 16 10s-1.3-1.4-2.2-2.3c-.5-.4-1.1-.7-1.8-.7H5c-.6 0-1.1.4-1.4.9l-1.4 2.9A3.7 3.7 0 0 0 2 12v4c0 .6.4 1 1 1h2"/>
+              <circle cx="7" cy="17" r="2"/>
+              <path d="M9 17h6"/>
+              <circle cx="17" cy="17" r="2"/>
+            </svg>
+            نوع السيارة
+          </span>
+          <span class="spec-val" id="vehicle-type">سيدان فاخرة — إصدار خاص</span>
+        </div>
+
+        <!-- Vehicle Color -->
+        <div class="spec-row">
+          <span class="spec-key">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+              <circle cx="12" cy="12" r="9"/>
+              <path d="M12 3a9 9 0 0 0 0 18"/>
+            </svg>
+            اللون
+          </span>
+          <span class="spec-val">
+            <span class="color-swatch" aria-hidden="true"></span>
+            <span id="vehicle-color">أسود ملكي</span>
+          </span>
+        </div>
+
+        <!-- Masked License Plate -->
+        <div class="spec-row">
+          <span class="spec-key">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+              <rect x="2" y="6" width="20" height="12" rx="2.5"/>
+              <line x1="6" y1="12" x2="10" y2="12"/>
+              <line x1="14" y1="12" x2="18" y2="12"/>
+            </svg>
+            رقم اللوحة
+          </span>
+          <span class="plate-badge" aria-label="رقم اللوحة مخفي جزئياً">
+            <span>أ ب ج</span>
+            <span class="plate-mask-dots">•••</span>
+            <span>٤٨٢</span>
+          </span>
+        </div>
+      </div>
+    </section>
+
+    <!-- =====================================================================
+         4. ALERTS SECTION ("كيف يمكننا مساعدتك؟")
+         ===================================================================== -->
+    <section class="alerts-section" aria-labelledby="alerts-heading">
+      <div class="section-heading-wrap">
+        <h2 class="section-title" id="alerts-heading">كيف يمكننا مساعدتك؟</h2>
+        <p class="section-subtitle">اختر سبب التنبيه لإرسال إشعار فوري لصاحب السيارة</p>
+      </div>
+
+      <!-- 4 Alert Action Cards -->
+      <div class="alert-options-grid" id="alert-options-list" role="radiogroup" aria-label="خيارات التنبيه">
+        <!-- Option 1 -->
+        <button type="button" class="alert-option-btn" data-alert-id="blocking" role="radio" aria-checked="false">
+          <div class="option-main">
+            <div class="option-icon-box">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="12" cy="12" r="10"/>
+                <line x1="4.93" y1="4.93" x2="19.07" y2="19.07"/>
+              </svg>
+            </div>
+            <div class="option-text-group">
+              <span class="option-title">السيارة تعيق المرور</span>
+              <span class="option-hint">طلب تحريك السيارة أو إفساح الطريق</span>
+            </div>
+          </div>
+          <svg class="option-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <polyline points="15 18 9 12 15 6"/>
+          </svg>
+        </button>
+
+        <!-- Option 2 -->
+        <button type="button" class="alert-option-btn" data-alert-id="lights" role="radio" aria-checked="false">
+          <div class="option-main">
+            <div class="option-icon-box">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M15 14c.2-1 .7-1.7 1.5-2.5 1-.9 1.5-2.2 1.5-3.5A6 6 0 0 0 6 8c0 1 .2 2.2 1.5 3.5.7.7 1.3 1.5 1.5 2.5"/>
+                <path d="M9 18h6"/>
+                <path d="M10 22h4"/>
+              </svg>
+            </div>
+            <div class="option-text-group">
+              <span class="option-title">الأنوار ما زالت تعمل</span>
+              <span class="option-hint">تنبيه لتفادي نفاد بطارية السيارة</span>
+            </div>
+          </div>
+          <svg class="option-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <polyline points="15 18 9 12 15 6"/>
+          </svg>
+        </button>
+
+        <!-- Option 3 -->
+        <button type="button" class="alert-option-btn" data-alert-id="condition" role="radio" aria-checked="false">
+          <div class="option-main">
+            <div class="option-icon-box">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/>
+                <line x1="12" y1="9" x2="12" y2="13"/>
+                <line x1="12" y1="17" x2="12.01" y2="17"/>
+              </svg>
+            </div>
+            <div class="option-text-group">
+              <span class="option-title">تنبيه بخصوص السيارة</span>
+              <span class="option-hint">نافذة مفتوحة، إطار منخفض، أو ملاحظة طارئة</span>
+            </div>
+          </div>
+          <svg class="option-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <polyline points="15 18 9 12 15 6"/>
+          </svg>
+        </button>
+
+        <!-- Option 4 -->
+        <button type="button" class="alert-option-btn" data-alert-id="other" role="radio" aria-checked="false">
+          <div class="option-main">
+            <div class="option-icon-box">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>
+              </svg>
+            </div>
+            <div class="option-text-group">
+              <span class="option-title">رسالة أخرى</span>
+              <span class="option-hint">كتابة رسالة مخصصة لصاحب المركبة</span>
+            </div>
+          </div>
+          <svg class="option-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <polyline points="15 18 9 12 15 6"/>
+          </svg>
+        </button>
+      </div>
+
+      <!-- Interactive Local Demo Form Drawer -->
+      <div class="composer-wrapper" id="composer-wrapper" aria-hidden="true">
+        <div class="composer-inner">
+          <form class="composer-card" id="demo-alert-form" novalidate>
+            <div class="composer-header">
+              <span class="composer-badge" id="selected-alert-label">
+                <!-- Populated dynamically via JS -->
+              </span>
+              <button type="button" class="composer-close-btn" id="close-composer-btn" aria-label="إغلاق النموذج">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <line x1="18" y1="6" x2="6" y2="18"/>
+                  <line x1="6" y1="6" x2="18" y2="18"/>
+                </svg>
+              </button>
+            </div>
+
+            <!-- Contextual Quick Details Chips -->
+            <div class="quick-details-block" id="quick-details-block">
+              <label class="field-label">تفاصيل سريعة (اختياري)</label>
+              <div class="chips-container" id="quick-chips-container">
+                <!-- Chips injected dynamically based on selected alert type -->
+              </div>
+            </div>
+
+            <!-- Message Input -->
+            <div class="message-field-block">
+              <label class="field-label" for="visitor-message">رسالتك لصاحب السيارة</label>
+              <textarea
+                id="visitor-message"
+                class="luxury-textarea"
+                maxlength="240"
+                placeholder="اكتب تفاصيل إضافية هنا..."
+              ></textarea>
+              <div class="textarea-meta">
+                <span>يصل التنبيه بخصوصية تامة دون كشف بياناتك</span>
+                <span id="char-counter">0 / 240</span>
+              </div>
+            </div>
+
+            <!-- Cloudflare Turnstile Mock Verification Slot -->
+            <div
+              class="turnstile-slot"
+              id="turnstile-widget"
+              role="checkbox"
+              aria-checked="false"
+              tabindex="0"
+              aria-label="التحقق الأمني Cloudflare Turnstile"
+            >
+              <div class="turnstile-left">
+                <div class="turnstile-checkbox" id="turnstile-box"></div>
+                <div class="turnstile-label-group">
+                  <span class="turnstile-title" id="turnstile-status-text">التحقق من أنك إنسان</span>
+                  <span class="turnstile-sub">مكون حماية تجريبي (Cloudflare Turnstile)</span>
+                </div>
+              </div>
+              <div class="turnstile-brand">
+                <span class="cf-word">Cloudflare</span>
+                <span class="cf-privacy">Turnstile • Demo</span>
+              </div>
+            </div>
+
+            <!-- Inline Validation Feedback -->
+            <div class="form-feedback-msg" id="form-feedback-msg" role="alert">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <circle cx="12" cy="12" r="10"/>
+                <line x1="12" y1="8" x2="12" y2="12"/>
+                <line x1="12" y1="16" x2="12.01" y2="16"/>
+              </svg>
+              <span id="form-feedback-text"></span>
+            </div>
+
+            <!-- Primary Gold Submit Button -->
+            <button type="submit" class="submit-alert-btn" id="submit-alert-btn">
+              <span>إرسال التنبيه</span>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                <line x1="22" y1="2" x2="11" y2="13"/>
+                <polygon points="22 2 15 22 11 13 2 9 22 2"/>
+              </svg>
+            </button>
+          </form>
+        </div>
+      </div>
+
+      <!-- Local Demo Submission Preview Result -->
+      <div class="demo-success-card" id="demo-success-card" role="status" aria-live="polite">
+        <div class="success-icon-circle">
+          <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="20 6 9 17 4 12"/>
+          </svg>
+        </div>
+        <h3 class="success-title">تمت محاكاة الإرسال بنجاح</h3>
+        <p class="success-desc">
+          هذا عرض تجريبي محلي لواجهة <strong>QREZA Visitor</strong>. في النسخة الإنتاجية، سيصل إشعار فوري لصاحب السيارة.
+        </p>
+        <div class="demo-summary-box" id="demo-summary-box">
+          <!-- Populated with local preview data -->
+        </div>
+        <button type="button" class="reset-demo-btn" id="reset-demo-btn">
+          تجربة تنبيه آخر
+        </button>
+      </div>
+    </section>
+
+    <!-- =====================================================================
+         5. MINIMALIST FOOTER
+         ===================================================================== -->
+    <footer class="site-footer">
+      <div class="footer-brand font-brand">QREZA</div>
+      <div class="footer-tagline font-en">Smart Vehicle Communication</div>
+      <p class="footer-disclaimer">نموذج تصميم واجهة المستخدم • جميع البيانات والتفاعلات تجريبية</p>
+    </footer>
+  </main>
+
+  <script>
+    /**
+     * =========================================================================
+     * QREZA VISITOR — UI PROTOTYPE CONTROLLER (LOCAL DEMO ONLY)
+     * Structured cleanly with typed-style state & pure data configs for
+     * effortless migration into React + TypeScript components.
+     * =========================================================================
+     */
+
+    (function () {
+      'use strict';
+
+      // 1. Mock Vehicle Data (Strictly Non-Personal)
+      const DEMO_VEHICLE = {
+        type: 'سيدان فاخرة — إصدار خاص',
+        color: 'أسود ملكي',
+        plateMasked: 'أ ب ج ••• ٤٨٢'
+      };
+
+      // 2. Alert Configurations (Easily transferable to TS constants/enums)
+      const ALERT_CONFIGS = {
+        blocking: {
+          id: 'blocking',
+          title: 'السيارة تعيق المرور',
+          placeholder: 'مثال: سيارتي متوقفة خلفك وأحتاج للمغادرة الآن، شاكراً تعاونك...',
+          requireMessage: false,
+          chips: [
+            'أحتاج للخروج حالاً',
+            'الممر ضيق جداً للمرور',
+            'يرجى تحريك السيارة خلال دقائق'
+          ]
+        },
+        lights: {
+          id: 'lights',
+          title: 'الأنوار ما زالت تعمل',
+          placeholder: 'مثال: المصابيح الأمامية لا تزال مضاءة منذ فترة...',
+          requireMessage: false,
+          chips: [
+            'المصابيح الأمامية مضاءة',
+            'الإضاءة الداخلية مضاءة',
+            'أضواء الانتظار تعمل'
+          ]
+        },
+        condition: {
+          id: 'condition',
+          title: 'تنبيه بخصوص السيارة',
+          placeholder: 'مثال: لاحظت أن نافذة الراكب مفتوحة جزئياً...',
+          requireMessage: false,
+          chips: [
+            'إحدى النوافذ مفتوحة',
+            'انخفاض هواء أحد الإطارات',
+            'ملاحظة طارئة حول المركبة'
+          ]
+        },
+        other: {
+          id: 'other',
+          title: 'رسالة أخرى',
+          placeholder: 'اكتب رسالتك الواضحة لصاحب السيارة هنا...',
+          requireMessage: true,
+          chips: [
+            'أمر عاجل',
+            'استفسار بسيط',
+            'تواصل بخصوص الموقف'
+          ]
+        }
+      };
+
+      // 3. Application UI State
+      const state = {
+        selectedAlertId: null,
+        selectedChips: new Set(),
+        message: '',
+        turnstileStatus: 'idle' // 'idle' | 'verifying' | 'verified'
+      };
+
+      // 4. DOM References
+      const els = {
+        optionButtons: document.querySelectorAll('.alert-option-btn'),
+        composerWrapper: document.getElementById('composer-wrapper'),
+        demoForm: document.getElementById('demo-alert-form'),
+        selectedAlertLabel: document.getElementById('selected-alert-label'),
+        closeComposerBtn: document.getElementById('close-composer-btn'),
+        chipsContainer: document.getElementById('quick-chips-container'),
+        messageInput: document.getElementById('visitor-message'),
+        charCounter: document.getElementById('char-counter'),
+        turnstileWidget: document.getElementById('turnstile-widget'),
+        turnstileBox: document.getElementById('turnstile-box'),
+        turnstileStatusText: document.getElementById('turnstile-status-text'),
+        feedbackMsg: document.getElementById('form-feedback-msg'),
+        feedbackText: document.getElementById('form-feedback-text'),
+        successCard: document.getElementById('demo-success-card'),
+        summaryBox: document.getElementById('demo-summary-box'),
+        resetDemoBtn: document.getElementById('reset-demo-btn')
+      };
+
+      // 5. Render Helpers
+      function clearValidationError() {
+        els.feedbackMsg.classList.remove('is-visible');
+        els.feedbackText.textContent = '';
+      }
+
+      function showValidationError(msg) {
+        els.feedbackText.textContent = msg;
+        els.feedbackMsg.classList.add('is-visible');
+      }
+
+      function renderChips(chipsList) {
+        els.chipsContainer.innerHTML = '';
+        chipsList.forEach((chipText) => {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'detail-chip';
+          btn.textContent = chipText;
+
+          if (state.selectedChips.has(chipText)) {
+            btn.classList.add('is-active');
+          }
+
+          btn.addEventListener('click', () => {
+            if (state.selectedChips.has(chipText)) {
+              state.selectedChips.delete(chipText);
+              btn.classList.remove('is-active');
+            } else {
+              state.selectedChips.add(chipText);
+              btn.classList.add('is-active');
+            }
+            clearValidationError();
+          });
+
+          els.chipsContainer.appendChild(btn);
+        });
+      }
+
+      function renderTurnstile() {
+        els.turnstileWidget.classList.remove('is-verifying', 'is-verified');
+        els.turnstileWidget.setAttribute('aria-checked', 'false');
+
+        if (state.turnstileStatus === 'idle') {
+          els.turnstileBox.innerHTML = '';
+          els.turnstileStatusText.textContent = 'التحقق من أنك إنسان';
+        } else if (state.turnstileStatus === 'verifying') {
+          els.turnstileWidget.classList.add('is-verifying');
+          els.turnstileBox.innerHTML = '<span class="spinner-ring" aria-hidden="true"></span>';
+          els.turnstileStatusText.textContent = 'جارٍ التحقق الأمني...';
+        } else if (state.turnstileStatus === 'verified') {
+          els.turnstileWidget.classList.add('is-verified');
+          els.turnstileWidget.setAttribute('aria-checked', 'true');
+          els.turnstileBox.innerHTML = `
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3">
+              <polyline points="20 6 9 17 4 12"/>
+            </svg>
+          `;
+          els.turnstileStatusText.textContent = 'تم التحقق بنجاح';
+        }
+      }
+
+      function selectAlertOption(alertId) {
+        const config = ALERT_CONFIGS[alertId];
+        if (!config) return;
+
+        // Hide previous success screen if visible
+        els.successCard.classList.remove('is-visible');
+
+        // Update state
+        state.selectedAlertId = alertId;
+        state.selectedChips.clear();
+        clearValidationError();
+
+        // Update option cards active state
+        els.optionButtons.forEach((btn) => {
+          const isMatch = btn.dataset.alertId === alertId;
+          btn.classList.toggle('is-selected', isMatch);
+          btn.setAttribute('aria-checked', String(isMatch));
+        });
+
+        // Update composer header & fields
+        els.selectedAlertLabel.textContent = `نوع التنبيه: ${config.title}`;
+        els.messageInput.placeholder = config.placeholder;
+        renderChips(config.chips);
+
+        // Open drawer smoothly
+        els.composerWrapper.classList.add('is-open');
+        els.composerWrapper.setAttribute('aria-hidden', 'false');
+
+        // Gentle scroll into view on mobile viewports
+        setTimeout(() => {
+          els.composerWrapper.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        }, 160);
+      }
+
+      function closeComposer() {
+        state.selectedAlertId = null;
+        els.optionButtons.forEach((btn) => {
+          btn.classList.remove('is-selected');
+          btn.setAttribute('aria-checked', 'false');
+        });
+        els.composerWrapper.classList.remove('is-open');
+        els.composerWrapper.setAttribute('aria-hidden', 'true');
+        clearValidationError();
+      }
+
+      function triggerTurnstileDemo() {
+        if (state.turnstileStatus !== 'idle') return;
+
+        state.turnstileStatus = 'verifying';
+        renderTurnstile();
+        clearValidationError();
+
+        // Local UI simulation delay (650ms)
+        setTimeout(() => {
+          state.turnstileStatus = 'verified';
+          renderTurnstile();
+        }, 650);
+      }
+
+      function handleFormSubmit(event) {
+        event.preventDefault();
+        clearValidationError();
+
+        if (!state.selectedAlertId) return;
+        const config = ALERT_CONFIGS[state.selectedAlertId];
+        const trimmedMsg = els.messageInput.value.trim();
+
+        // Require message text if "Other" is selected and no chips chosen
+        if (config.requireMessage && !trimmedMsg && state.selectedChips.size === 0) {
+          showValidationError('يرجى كتابة رسالة قصيرة توضح سبب التواصل.');
+          els.messageInput.focus();
+          return;
+        }
+
+        // Validate mock Turnstile interaction
+        if (state.turnstileStatus !== 'verified') {
+          showValidationError('يرجى إكمال خطوة التحقق الأمني (Cloudflare Turnstile) للمتابعة.');
+          return;
+        }
+
+        // Build local preview summary (No network requests)
+        const selectedChipsArray = Array.from(state.selectedChips);
+        const detailsText = selectedChipsArray.length > 0 ? selectedChipsArray.join(' • ') : 'بدون تفاصيل إضافية';
+        const messageDisplay = trimmedMsg ? trimmedMsg : 'تنبيه قياسي سريع';
+
+        els.summaryBox.innerHTML = `
+          <strong>ملخص المعاينة المحلية:</strong>
+          <div>• التصنيف: ${config.title}</div>
+          <div>• التفاصيل: ${detailsText}</div>
+          <div>• الرسالة: ${escapeHTML(messageDisplay)}</div>
+        `;
+
+        // Transition from composer to local confirmation view
+        els.composerWrapper.classList.remove('is-open');
+        els.composerWrapper.setAttribute('aria-hidden', 'true');
+        els.successCard.classList.add('is-visible');
+        els.successCard.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      }
+
+      function resetDemoExperience() {
+        state.selectedAlertId = null;
+        state.selectedChips.clear();
+        state.message = '';
+        state.turnstileStatus = 'idle';
+
+        els.messageInput.value = '';
+        els.charCounter.textContent = '0 / 240';
+        renderTurnstile();
+        clearValidationError();
+
+        els.optionButtons.forEach((btn) => {
+          btn.classList.remove('is-selected');
+          btn.setAttribute('aria-checked', 'false');
+        });
+
+        els.successCard.classList.remove('is-visible');
+        els.composerWrapper.classList.remove('is-open');
+        els.composerWrapper.setAttribute('aria-hidden', 'true');
+      }
+
+      // Utility to sanitize displayed demo text safely
+      function escapeHTML(str) {
+        const div = document.createElement('div');
+        div.textContent = str;
+        return div.innerHTML;
+      }
+
+      // 6. Bind Event Listeners
+      els.optionButtons.forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const alertId = btn.dataset.alertId;
+          if (state.selectedAlertId === alertId) {
+            closeComposer();
+          } else {
+            selectAlertOption(alertId);
+          }
+        });
+      });
+
+      els.closeComposerBtn.addEventListener('click', closeComposer);
+
+      els.messageInput.addEventListener('input', (e) => {
+        state.message = e.target.value;
+        els.charCounter.textContent = `${state.message.length} / 240`;
+        clearValidationError();
+      });
+
+      els.turnstileWidget.addEventListener('click', triggerTurnstileDemo);
+      els.turnstileWidget.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          triggerTurnstileDemo();
+        }
+      });
+
+      els.demoForm.addEventListener('submit', handleFormSubmit);
+      els.resetDemoBtn.addEventListener('click', resetDemoExperience);
+    })();
+  </script>
+</body>
+</html>

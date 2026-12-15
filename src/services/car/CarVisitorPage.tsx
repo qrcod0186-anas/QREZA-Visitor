@@ -1,15 +1,20 @@
 import {
   AlertCircle,
+  AlertTriangle,
   Ban,
-  BellRing,
-  CarFront,
   CheckCircle2,
+  ChevronLeft,
   Clock,
-  LockKeyhole,
+  Lightbulb,
+  Lock,
+  MessageSquare,
   Phone,
   Send,
+  Shield,
   ShieldAlert,
+  Slash,
   UserRound,
+  X,
 } from 'lucide-react';
 import {useCallback, useEffect, useId, useRef, useState} from 'react';
 import {TurnstileWidget} from '../../components/TurnstileWidget';
@@ -20,12 +25,55 @@ import type {
   CarVisitorPublicData,
   VisitorPageStatus,
 } from '../../types/visitor';
-import {CAR_ALERT_OPTIONS, getCarAlertLabel} from './carAlertOptions';
+import {getCarAlertLabel} from './carAlertOptions';
+import {CarHeroArtwork} from './CarHeroArtwork';
 import {CarVisitorErrorState, CarVisitorLoadingState} from './CarVisitorStates';
 
 interface CarVisitorPageProps {
   token: string;
 }
+
+type DesignCardId = 'blocking' | 'lights' | 'condition' | 'other';
+
+interface DesignAlertCard {
+  id: DesignCardId;
+  title: string;
+  hint: string;
+  defaultAlertType: CarAlertType;
+}
+
+const DESIGN_ALERT_CARDS: readonly DesignAlertCard[] = [
+  {
+    id: 'blocking',
+    title: 'السيارة تعيق المرور',
+    hint: 'طلب تحريك السيارة أو إفساح الطريق',
+    defaultAlertType: 'blocking_road',
+  },
+  {
+    id: 'lights',
+    title: 'الأنوار ما زالت تعمل',
+    hint: 'تنبيه لتفادي نفاد بطارية السيارة',
+    defaultAlertType: 'lights_on',
+  },
+  {
+    id: 'condition',
+    title: 'تنبيه بخصوص السيارة',
+    hint: 'أبواب مفتوحة، ضرر بالمركبة، أو ملاحظة طارئة',
+    defaultAlertType: 'doors_open',
+  },
+  {
+    id: 'other',
+    title: 'رسالة أخرى',
+    hint: 'كتابة رسالة مخصصة لصاحب المركبة',
+    defaultAlertType: 'other',
+  },
+] as const;
+
+const OTHER_QUICK_CHIPS: readonly string[] = [
+  'نافذة السيارة مفتوحة',
+  'انخفاض هواء أحد الإطارات',
+  'أمر عاجل بخصوص الموقف',
+];
 
 const MAX_OTHER_DETAILS_LENGTH = 1000;
 
@@ -35,6 +83,7 @@ export function CarVisitorPage({token}: CarVisitorPageProps) {
   const [reloadNonce, setReloadNonce] = useState(0);
 
   // Alert workflow state — strictly scoped and reset per token
+  const [selectedCardId, setSelectedCardId] = useState<DesignCardId | null>(null);
   const [selectedAlert, setSelectedAlert] = useState<CarAlertType | null>(null);
   const [otherDetails, setOtherDetails] = useState('');
   const [detailsValidationError, setDetailsValidationError] = useState<string | null>(null);
@@ -44,46 +93,45 @@ export function CarVisitorPage({token}: CarVisitorPageProps) {
 
   const activeRequestIdRef = useRef(0);
   const isSubmittingRef = useRef(false);
+  const composerRef = useRef<HTMLDivElement | null>(null);
   const detailsFieldId = useId();
 
-  const loadVisitorCard = useCallback(
-    (activeToken: string, signal: AbortSignal) => {
-      const requestId = ++activeRequestIdRef.current;
+  const loadVisitorCard = useCallback((activeToken: string, signal: AbortSignal) => {
+    const requestId = ++activeRequestIdRef.current;
 
-      setPageStatus('loading');
-      setPublicData(null);
-      setSelectedAlert(null);
-      setOtherDetails('');
-      setDetailsValidationError(null);
-      setSubmissionStatus('idle');
-      setTurnstileToken(null);
-      isSubmittingRef.current = false;
+    setPageStatus('loading');
+    setPublicData(null);
+    setSelectedCardId(null);
+    setSelectedAlert(null);
+    setOtherDetails('');
+    setDetailsValidationError(null);
+    setSubmissionStatus('idle');
+    setTurnstileToken(null);
+    isSubmittingRef.current = false;
 
-      resolveCarVisitorPage(activeToken, signal)
-        .then((result) => {
-          if (signal.aborted || activeRequestIdRef.current !== requestId) {
-            return;
-          }
-          if (result.status === 'valid') {
-            setPublicData(result);
-            setPageStatus('valid');
-          } else {
-            setPublicData(null);
-            setPageStatus(result.status);
-          }
-        })
-        .catch((err) => {
-          if (err instanceof DOMException && err.name === 'AbortError') {
-            return;
-          }
-          if (activeRequestIdRef.current === requestId) {
-            setPublicData(null);
-            setPageStatus('server_unavailable');
-          }
-        });
-    },
-    []
-  );
+    resolveCarVisitorPage(activeToken, signal)
+      .then((result) => {
+        if (signal.aborted || activeRequestIdRef.current !== requestId) {
+          return;
+        }
+        if (result.status === 'valid') {
+          setPublicData(result);
+          setPageStatus('valid');
+        } else {
+          setPublicData(null);
+          setPageStatus(result.status);
+        }
+      })
+      .catch((err) => {
+        if (err instanceof DOMException && err.name === 'AbortError') {
+          return;
+        }
+        if (activeRequestIdRef.current === requestId) {
+          setPublicData(null);
+          setPageStatus('server_unavailable');
+        }
+      });
+  }, []);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -120,57 +168,91 @@ export function CarVisitorPage({token}: CarVisitorPageProps) {
   );
   const phoneE164 = phoneAllowed ? publicData.contact?.phoneE164 ?? null : null;
   const trimmedOtherDetails = otherDetails.trim();
+  const hasAnyIdentitySpec = Boolean(
+    publicData.ownerDisplayName ||
+      publicData.vehicle?.label ||
+      publicData.vehicle?.color ||
+      publicData.vehicle?.plateHint
+  );
 
-  const handleSelectAlert = (alertType: CarAlertType) => {
+  const handleSelectCard = (card: DesignAlertCard) => {
     if (isSubmittingRef.current) {
       return;
     }
-    setSelectedAlert(alertType);
-    setDetailsValidationError(null);
-    if (submissionStatus !== 'idle') {
-      setSubmissionStatus('idle');
-      setTurnstileToken(null);
-    }
-  };
 
-  const handleProceedToConfirm = () => {
-    if (!selectedAlert || isSubmittingRef.current) {
+    if (selectedCardId === card.id) {
+      handleCloseComposer();
       return;
     }
-    if (selectedAlert === 'other') {
-      if (trimmedOtherDetails.length === 0) {
-        setDetailsValidationError('يُرجى كتابة تفاصيل التنبيه قبل المتابعة.');
-        return;
-      }
-      if (trimmedOtherDetails.length > MAX_OTHER_DETAILS_LENGTH) {
-        setDetailsValidationError(
-          `يجب ألا تتجاوز التفاصيل ${MAX_OTHER_DETAILS_LENGTH} حرف.`
-        );
-        return;
-      }
-    }
+
+    setSelectedCardId(card.id);
+    setSelectedAlert(card.defaultAlertType);
     setDetailsValidationError(null);
-    setTurnstileToken(null);
     setSubmissionStatus('confirming');
+    setTurnstileToken(null);
+    setTurnstileResetNonce((n) => n + 1);
+
+    setTimeout(() => {
+      composerRef.current?.scrollIntoView({behavior: 'smooth', block: 'nearest'});
+    }, 120);
   };
 
-  const handleCancelConfirmation = () => {
+  const handleCloseComposer = () => {
     if (isSubmittingRef.current) {
       return;
     }
+    setSelectedCardId(null);
+    setSelectedAlert(null);
+    setDetailsValidationError(null);
     setSubmissionStatus('idle');
     setTurnstileToken(null);
   };
 
-  const handleSubmitAlert = async () => {
+  const handleSwitchToOther = () => {
+    if (isSubmittingRef.current) {
+      return;
+    }
+    setSelectedCardId('other');
+    setSelectedAlert('other');
+    setDetailsValidationError(null);
+    setSubmissionStatus('confirming');
+  };
+
+  const handleChipAppend = (chipText: string) => {
+    if (isSubmittingRef.current) {
+      return;
+    }
+    setDetailsValidationError(null);
+    setOtherDetails((prev) => {
+      const current = prev.trim();
+      if (!current) {
+        return chipText;
+      }
+      if (current.includes(chipText)) {
+        return prev;
+      }
+      const combined = `${current} — ${chipText}`;
+      return combined.slice(0, MAX_OTHER_DETAILS_LENGTH);
+    });
+  };
+
+  const handleSubmitAlert = async (event: React.FormEvent) => {
+    event.preventDefault();
     if (!selectedAlert || isSubmittingRef.current) {
       return;
     }
 
-    if (selectedAlert === 'other' && trimmedOtherDetails.length === 0) {
-      setDetailsValidationError('يُرجى كتابة تفاصيل التنبيه قبل الإرسال.');
-      setSubmissionStatus('idle');
-      return;
+    if (selectedAlert === 'other') {
+      if (trimmedOtherDetails.length === 0) {
+        setDetailsValidationError('يرجى كتابة رسالة قصيرة توضح سبب التواصل.');
+        return;
+      }
+      if (trimmedOtherDetails.length > MAX_OTHER_DETAILS_LENGTH) {
+        setDetailsValidationError(
+          `يجب ألا تتجاوز الرسالة ${MAX_OTHER_DETAILS_LENGTH} حرف.`
+        );
+        return;
+      }
     }
 
     if (!turnstileToken) {
@@ -179,6 +261,7 @@ export function CarVisitorPage({token}: CarVisitorPageProps) {
     }
 
     isSubmittingRef.current = true;
+    setDetailsValidationError(null);
     setSubmissionStatus('submitting');
 
     try {
@@ -200,6 +283,7 @@ export function CarVisitorPage({token}: CarVisitorPageProps) {
   };
 
   const handleResetAfterOutcome = () => {
+    setSelectedCardId(null);
     setSelectedAlert(null);
     setOtherDetails('');
     setDetailsValidationError(null);
@@ -208,380 +292,422 @@ export function CarVisitorPage({token}: CarVisitorPageProps) {
     setTurnstileResetNonce((n) => n + 1);
   };
 
-  const vehicleParts = [
-    publicData.vehicle?.label,
-    publicData.vehicle?.color,
-    publicData.vehicle?.plateHint,
-  ].filter((part): part is string => Boolean(part && part.trim().length > 0));
+  const renderCardIcon = (id: DesignCardId) => {
+    switch (id) {
+      case 'blocking':
+        return <Slash className="h-[21px] w-[21px]" aria-hidden="true" />;
+      case 'lights':
+        return <Lightbulb className="h-[21px] w-[21px]" aria-hidden="true" />;
+      case 'condition':
+        return <AlertTriangle className="h-[21px] w-[21px]" aria-hidden="true" />;
+      case 'other':
+        return <MessageSquare className="h-[21px] w-[21px]" aria-hidden="true" />;
+    }
+  };
 
   return (
-    <div className="mx-auto w-full max-w-5xl px-4 py-6 sm:px-6 sm:py-10">
-      <div className="mb-6 space-y-2 sm:mb-8">
-        <div className="flex flex-wrap items-center gap-2 text-xs font-medium text-slate-500">
-          <span>منصة QREZA</span>
-          <span aria-hidden="true">·</span>
-          <span>خدمة التواصل مع السيارة</span>
-        </div>
-        <h1 className="font-display text-balance text-2xl font-bold leading-snug text-slate-900 sm:text-3xl">
-          مرحبًا، هذه صفحة التواصل الخاصة بالسيارة
+    <div>
+      {/* 1. WELCOME HERO SECTION */}
+      <section className="pt-6 pb-5 text-center" aria-labelledby="welcome-heading">
+        <CarHeroArtwork />
+        <h1
+          id="welcome-heading"
+          className="mb-1.5 text-[1.55rem] font-extrabold tracking-[-0.01em] text-[#F2F0EB]"
+        >
+          مرحباً بك
         </h1>
-      </div>
+        <p className="mx-auto max-w-[360px] text-[0.95rem] leading-[1.65] text-[#9A968F]">
+          هذه الصفحة تتيح لك التواصل مع صاحب السيارة بسهولة وخصوصية
+        </p>
+      </section>
 
-      <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-12">
-        {/* Contact & Owner Identity Card */}
-        <section
-          aria-labelledby="owner-contact-heading"
-          className="rounded-2xl border border-slate-200 bg-white p-5 sm:p-6 lg:col-span-5"
-        >
-          <div className="flex items-center gap-3 pb-4 border-b border-slate-100">
-            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-slate-100 text-slate-800">
-              <CarFront className="h-5 w-5" aria-hidden="true" />
+      {/* 2. VEHICLE IDENTITY CARD (REAL SERVER DATA ONLY) */}
+      <section className="qreza-vehicle-card" aria-label="بيانات المركبة">
+        <div className="mb-3.5 flex items-center justify-between gap-2 border-b border-[rgba(255,255,255,0.06)] pb-2.5">
+          <span className="inline-flex items-center gap-1.5 text-[0.78rem] font-bold text-[#D4AF62]">
+            <Shield className="h-[15px] w-[15px]" aria-hidden="true" />
+            <span>بطاقة تعريف المركبة</span>
+          </span>
+          <span className="inline-flex items-center gap-1 rounded-full bg-[rgba(255,255,255,0.04)] px-2.5 py-0.5 text-[0.72rem] text-[#9A968F]">
+            <Lock className="h-3 w-3" aria-hidden="true" />
+            <span>خصوصية محمية</span>
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 gap-3">
+          {publicData.ownerDisplayName && (
+            <div className="flex items-center justify-between gap-3">
+              <span className="inline-flex items-center gap-2 text-[0.86rem] text-[#9A968F]">
+                <UserRound className="h-[17px] w-[17px] text-[#D4AF62]/85" aria-hidden="true" />
+                <span>المالك</span>
+              </span>
+              <span className="truncate text-[0.92rem] font-bold text-[#F2F0EB]">
+                {publicData.ownerDisplayName}
+              </span>
             </div>
-            <div>
-              <h2
-                id="owner-contact-heading"
-                className="font-display text-base font-bold text-slate-900 sm:text-lg"
+          )}
+
+          {publicData.vehicle?.label && (
+            <div className="flex items-center justify-between gap-3">
+              <span className="text-[0.86rem] text-[#9A968F]">نوع السيارة</span>
+              <span className="text-[0.92rem] font-bold text-[#F2F0EB]">
+                {publicData.vehicle.label}
+              </span>
+            </div>
+          )}
+
+          {publicData.vehicle?.color && (
+            <div className="flex items-center justify-between gap-3">
+              <span className="text-[0.86rem] text-[#9A968F]">اللون</span>
+              <span className="text-[0.92rem] font-bold text-[#F2F0EB]">
+                {publicData.vehicle.color}
+              </span>
+            </div>
+          )}
+
+          {publicData.vehicle?.plateHint && (
+            <div className="flex items-center justify-between gap-3">
+              <span className="text-[0.86rem] text-[#9A968F]">رقم اللوحة</span>
+              <span className="inline-flex items-center rounded-lg border border-[rgba(212,175,98,0.35)] bg-[#141414] px-2.5 py-1 text-[0.88rem] font-bold tracking-[0.04em] text-[#E8CD8C]">
+                {publicData.vehicle.plateHint}
+              </span>
+            </div>
+          )}
+
+          {!hasAnyIdentitySpec && (
+            <p className="text-xs leading-relaxed text-[#9A968F]">
+              بطاقة السيارة نشطة ومتاحة لاستقبال التنبيهات الفورية بخصوصية تامة.
+            </p>
+          )}
+
+          {phoneAllowed && phoneE164 ? (
+            <div className="mt-1 border-t border-[rgba(255,255,255,0.06)] pt-3">
+              <a
+                href={`tel:${phoneE164}`}
+                dir="ltr"
+                className="qreza-gold-btn text-[0.95rem] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#E8CD8C]"
               >
-                بيانات التواصل
-              </h2>
-              <p className="text-xs text-slate-500">
-                تواصل مباشر مع مالك المركبة عند الحاجة
-              </p>
-            </div>
-          </div>
-
-          <div className="mt-5 space-y-4">
-            {publicData.ownerDisplayName && (
-              <div className="flex items-center gap-3 rounded-xl bg-slate-50 p-3.5">
-                <UserRound
-                  className="h-5 w-5 shrink-0 text-slate-600"
-                  aria-hidden="true"
-                />
-                <div className="min-w-0">
-                  <div className="text-xs text-slate-500">اسم المالك</div>
-                  <div className="truncate text-sm font-semibold text-slate-900 sm:text-base">
-                    {publicData.ownerDisplayName}
-                  </div>
-                </div>
-              </div>
-            )}
-
-            {vehicleParts.length > 0 && (
-              <div className="rounded-xl bg-slate-50 p-3.5">
-                <div className="text-xs text-slate-500">بيانات المركبة</div>
-                <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-sm font-medium text-slate-800">
-                  {vehicleParts.map((part, idx) => (
-                    <span key={`${part}-${idx}`} className="inline-flex items-center gap-2">
-                      {idx > 0 && (
-                        <span className="text-slate-400" aria-hidden="true">
-                          ·
-                        </span>
-                      )}
-                      <span>{part}</span>
-                    </span>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            {phoneAllowed && phoneE164 ? (
-              <div className="space-y-2.5 pt-1">
-                <div className="text-xs text-slate-500">
-                  أتاح المالك رقم الهاتف للتواصل المباشر
-                </div>
-                <a
-                  href={`tel:${phoneE164}`}
-                  dir="ltr"
-                  className="inline-flex min-h-[52px] w-full items-center justify-center gap-2.5 rounded-xl bg-[#0D7A5F] px-5 py-3 text-base font-semibold text-white transition-colors hover:bg-[#0A624C] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0D7A5F]"
-                >
-                  <Phone className="h-5 w-5 shrink-0" aria-hidden="true" />
-                  <span>الاتصال بالمالك</span>
-                </a>
-                <p
-                  dir="ltr"
-                  className="text-center font-mono text-xs tabular-nums text-slate-500"
-                >
-                  {phoneE164}
-                </p>
-              </div>
-            ) : (
-              <div className="rounded-xl border border-slate-200/80 bg-slate-50/70 p-3.5 text-sm leading-relaxed text-slate-600">
-                الاتصال الهاتفي المباشر غير متاح لهذا الكارت حاليًا. يمكنك إرسال تنبيه فوري للمالك من القسم المجاور.
-              </div>
-            )}
-
-            <div className="rounded-xl border border-emerald-200/80 bg-emerald-50/60 p-3.5">
-              <div className="flex items-start gap-2.5">
-                <LockKeyhole
-                  className="mt-0.5 h-4 w-4 shrink-0 text-[#0D7A5F]"
-                  aria-hidden="true"
-                />
-                <p className="text-xs leading-relaxed text-slate-700 sm:text-sm">
-                  إرسال التنبيه لا يكشف هويتك أو رقم هاتفك لمالك السيارة.
-                </p>
-              </div>
-            </div>
-          </div>
-        </section>
-
-        {/* Car Alerts Card */}
-        <section
-          aria-labelledby="car-alerts-heading"
-          className="rounded-2xl border border-slate-200 bg-white p-5 sm:p-6 lg:col-span-7"
-        >
-          <div className="flex items-center gap-3 pb-4 border-b border-slate-100">
-            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-emerald-50 text-[#0D7A5F]">
-              <BellRing className="h-5 w-5" aria-hidden="true" />
-            </div>
-            <div>
-              <h2
-                id="car-alerts-heading"
-                className="font-display text-base font-bold text-slate-900 sm:text-lg"
+                <Phone className="h-[18px] w-[18px]" aria-hidden="true" />
+                <span>الاتصال بالمالك</span>
+              </a>
+              <p
+                dir="ltr"
+                className="mt-2 text-center font-mono text-xs tabular-nums text-[#9A968F]"
               >
-                إرسال تنبيه لمالك السيارة
-              </h2>
-              <p className="text-xs text-slate-500">
-                اختر نوع التنبيه المناسب ليصل إشعار فوري إلى المالك
-              </p>
-            </div>
-          </div>
-
-          {/* Terminal submission outcomes */}
-          {submissionStatus === 'alert_success' ? (
-            <div
-              role="status"
-              aria-live="polite"
-              className="mt-6 rounded-2xl border border-emerald-200 bg-emerald-50/60 p-6 text-center"
-            >
-              <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-xl bg-emerald-100 text-[#0D7A5F]">
-                <CheckCircle2 className="h-6 w-6" aria-hidden="true" />
-              </div>
-              <h3 className="font-display text-lg font-bold text-slate-900">
-                تم إرسال التنبيه بنجاح
-              </h3>
-              <p className="mt-2 text-sm leading-relaxed text-slate-600">
-                وصل إشعار «{selectedAlert ? getCarAlertLabel(selectedAlert) : 'التنبيه'}» إلى مالك السيارة دون كشف هويتك.
-              </p>
-              <button
-                type="button"
-                onClick={handleResetAfterOutcome}
-                className="mt-5 inline-flex min-h-[48px] items-center justify-center rounded-xl border border-slate-200 bg-white px-5 py-2.5 text-sm font-semibold text-slate-800 transition-colors hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900"
-              >
-                إرسال تنبيه آخر
-              </button>
-            </div>
-          ) : submissionStatus === 'blocked_visitor' ? (
-            <div
-              role="alert"
-              className="mt-6 rounded-2xl border border-red-200 bg-red-50/60 p-6 text-center"
-            >
-              <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-xl bg-red-100 text-red-700">
-                <Ban className="h-6 w-6" aria-hidden="true" />
-              </div>
-              <h3 className="font-display text-lg font-bold text-slate-900">
-                تعذر إرسال التنبيه
-              </h3>
-              <p className="mt-2 text-sm leading-relaxed text-slate-600">
-                تم تقييد إرسال التنبيهات من هذا المتصفح أو الشبكة مؤقتًا وفق ضوابط الحماية.
+                {phoneE164}
               </p>
             </div>
           ) : (
-            <div className="mt-5 space-y-5">
-              {/* Alert Options */}
-              <div
-                role="radiogroup"
-                aria-label="خيارات تنبيه السيارة"
-                className="grid grid-cols-1 gap-2.5 sm:grid-cols-2"
-              >
-                {CAR_ALERT_OPTIONS.map((option) => {
-                  const isSelected = selectedAlert === option.value;
-                  const isOther = option.value === 'other';
+            <p className="border-t border-[rgba(255,255,255,0.06)] pt-2.5 text-[0.76rem] text-[#6E6A63]">
+              الاتصال الهاتفي المباشر غير مفعّل لهذا الكارت — يمكنك إرسال تنبيه فوري بالأسفل دون كشف هويتك.
+            </p>
+          )}
+        </div>
+      </section>
 
-                  return (
-                    <button
-                      key={option.value}
-                      type="button"
-                      role="radio"
-                      aria-checked={isSelected}
-                      disabled={submissionStatus === 'submitting'}
-                      onClick={() => handleSelectAlert(option.value)}
-                      className={`flex min-h-[58px] w-full flex-col items-start justify-center rounded-xl border px-4 py-3 text-right transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0D7A5F] disabled:cursor-not-allowed disabled:opacity-60 ${
-                        isOther ? 'sm:col-span-2' : ''
-                      } ${
-                        isSelected
-                          ? 'border-[#0D7A5F] bg-emerald-50/70 text-slate-900'
-                          : 'border-slate-200 bg-white text-slate-800 hover:border-slate-300 hover:bg-slate-50/80'
-                      }`}
-                    >
-                      <span className="text-sm font-semibold sm:text-base">
-                        {option.label}
-                      </span>
-                      <span className="mt-0.5 text-xs text-slate-500">
-                        {option.helper}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
+      {/* 3. ALERTS SECTION */}
+      <section className="flex-1" aria-labelledby="alerts-heading">
+        <div className="mb-4">
+          <h2 id="alerts-heading" className="mb-1 text-[1.22rem] font-extrabold text-[#F2F0EB]">
+            كيف يمكننا مساعدتك؟
+          </h2>
+          <p className="text-[0.84rem] text-[#9A968F]">
+            اختر سبب التنبيه لإرسال إشعار فوري لصاحب السيارة
+          </p>
+        </div>
 
-              {/* Custom details field when "other" is selected */}
-              {selectedAlert === 'other' && (
-                <div className="space-y-2">
-                  <div className="flex items-center justify-between gap-2">
-                    <label
-                      htmlFor={detailsFieldId}
-                      className="text-sm font-semibold text-slate-900"
-                    >
-                      تفاصيل التنبيه
-                    </label>
-                    <span
-                      className="font-mono text-xs tabular-nums text-slate-500"
-                      aria-live="polite"
-                    >
-                      {otherDetails.length} / {MAX_OTHER_DETAILS_LENGTH}
-                    </span>
-                  </div>
-                  <textarea
-                    id={detailsFieldId}
-                    value={otherDetails}
-                    maxLength={MAX_OTHER_DETAILS_LENGTH}
-                    rows={4}
-                    disabled={
-                      submissionStatus === 'confirming' ||
-                      submissionStatus === 'submitting'
-                    }
-                    onChange={(e) => {
-                      setOtherDetails(e.target.value);
-                      if (detailsValidationError) {
-                        setDetailsValidationError(null);
-                      }
-                    }}
-                    placeholder="اكتب الرسالة التي تود إيصالها لمالك السيارة باختصار ووضوح..."
-                    className="w-full rounded-xl border border-slate-300 bg-white px-4 py-3 text-sm leading-relaxed text-slate-900 placeholder:text-slate-400 focus:border-[#0D7A5F] focus:outline-none focus:ring-2 focus:ring-[#0D7A5F]/20 disabled:bg-slate-50 disabled:text-slate-600"
-                  />
-                  {detailsValidationError && (
-                    <p role="alert" className="text-xs font-medium text-red-700">
-                      {detailsValidationError}
-                    </p>
-                  )}
-                </div>
-              )}
-
-              {/* Step 1 CTA: Proceed to confirmation */}
-              {selectedAlert && submissionStatus === 'idle' && (
-                <div className="pt-1">
+        {/* Success / Blocked terminal states */}
+        {submissionStatus === 'alert_success' ? (
+          <div
+            role="status"
+            aria-live="polite"
+            className="mt-4 rounded-[20px] border border-[rgba(78,159,114,0.4)] bg-[#1D1D1D] px-5 py-6 text-center"
+          >
+            <div className="mx-auto mb-3.5 flex h-[54px] w-[54px] items-center justify-center rounded-full border border-[rgba(78,159,114,0.45)] bg-[rgba(78,159,114,0.12)] text-[#4E9F72]">
+              <CheckCircle2 className="h-[26px] w-[26px]" aria-hidden="true" />
+            </div>
+            <h3 className="text-[1.15rem] font-extrabold text-[#F2F0EB]">
+              تم إرسال التنبيه بنجاح
+            </h3>
+            <p className="mt-1.5 text-[0.88rem] leading-relaxed text-[#9A968F]">
+              وصل إشعار «{selectedAlert ? getCarAlertLabel(selectedAlert) : 'التنبيه'}» إلى مالك السيارة دون كشف هويتك أو رقم هاتفك.
+            </p>
+            <button
+              type="button"
+              onClick={handleResetAfterOutcome}
+              className="mt-4 inline-flex min-h-[44px] items-center justify-center rounded-full border border-[rgba(212,175,98,0.55)] bg-transparent px-5 py-2.5 text-[0.88rem] font-bold text-[#E8CD8C] transition-colors hover:bg-[rgba(212,175,98,0.14)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#D4AF62]"
+            >
+              إرسال تنبيه آخر
+            </button>
+          </div>
+        ) : submissionStatus === 'blocked_visitor' ? (
+          <div
+            role="alert"
+            className="mt-4 rounded-[20px] border border-[rgba(201,91,91,0.4)] bg-[#1D1D1D] px-5 py-6 text-center"
+          >
+            <div className="mx-auto mb-3.5 flex h-[54px] w-[54px] items-center justify-center rounded-full border border-[rgba(201,91,91,0.45)] bg-[rgba(201,91,91,0.12)] text-[#C95B5B]">
+              <Ban className="h-[26px] w-[26px]" aria-hidden="true" />
+            </div>
+            <h3 className="text-[1.15rem] font-extrabold text-[#F2F0EB]">
+              تعذر إرسال التنبيه
+            </h3>
+            <p className="mt-1.5 text-[0.88rem] leading-relaxed text-[#9A968F]">
+              تم تقييد إرسال التنبيهات من هذا المتصفح أو الشبكة مؤقتًا وفق ضوابط الحماية.
+            </p>
+          </div>
+        ) : (
+          <>
+            {/* 4 Luxury Alert Option Cards */}
+            <div
+              className="grid grid-cols-1 gap-[11px]"
+              role="radiogroup"
+              aria-label="خيارات التنبيه"
+            >
+              {DESIGN_ALERT_CARDS.map((card) => {
+                const isSelected = selectedCardId === card.id;
+                return (
                   <button
+                    key={card.id}
                     type="button"
-                    onClick={handleProceedToConfirm}
-                    className="inline-flex min-h-[52px] w-full items-center justify-center gap-2 rounded-xl bg-slate-900 px-5 py-3 text-base font-semibold text-white transition-colors hover:bg-slate-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900"
+                    role="radio"
+                    aria-checked={isSelected}
+                    disabled={submissionStatus === 'submitting'}
+                    onClick={() => handleSelectCard(card)}
+                    className={`qreza-alert-btn focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#D4AF62] disabled:cursor-not-allowed disabled:opacity-60 ${
+                      isSelected ? 'is-selected' : ''
+                    }`}
                   >
-                    <span>مراجعة وإرسال التنبيه</span>
+                    <div className="flex items-center gap-3.5">
+                      <div
+                        className={`flex h-[42px] w-[42px] shrink-0 items-center justify-center rounded-xl border transition-colors ${
+                          isSelected
+                            ? 'border-[#E8CD8C] bg-[#D4AF62] text-[#101010]'
+                            : 'border-[rgba(212,175,98,0.18)] bg-[rgba(212,175,98,0.08)] text-[#D4AF62]'
+                        }`}
+                      >
+                        {renderCardIcon(card.id)}
+                      </div>
+                      <div className="flex flex-col">
+                        <span className="text-[0.98rem] font-bold leading-snug text-[#F2F0EB]">
+                          {card.title}
+                        </span>
+                        <span className="mt-0.5 text-[0.78rem] text-[#9A968F]">
+                          {card.hint}
+                        </span>
+                      </div>
+                    </div>
+                    <ChevronLeft
+                      className={`h-[18px] w-[18px] shrink-0 transition-transform ${
+                        isSelected
+                          ? '-rotate-90 text-[#D4AF62]'
+                          : 'text-[#6E6A63]'
+                      }`}
+                      aria-hidden="true"
+                    />
                   </button>
-                </div>
-              )}
+                );
+              })}
+            </div>
 
-              {/* Step 2: Brief Confirmation + Cloudflare Turnstile (loaded ONLY here) + Submit */}
-              {(submissionStatus === 'confirming' ||
-                submissionStatus === 'submitting' ||
-                submissionStatus === 'rate_limited' ||
-                submissionStatus === 'security_failed' ||
-                submissionStatus === 'submit_error') &&
-                selectedAlert && (
-                  <div className="space-y-4 rounded-2xl border border-slate-200 bg-slate-50/70 p-4 sm:p-5">
-                    <div className="space-y-1.5">
-                      <div className="text-xs font-medium text-slate-500">
-                        تأكيد نوع التنبيه قبل الإرسال
+            {/* Interactive Alert Composer Drawer */}
+            {selectedCardId && selectedAlert && (
+              <div ref={composerRef} className="mt-[18px]">
+                <form
+                  onSubmit={handleSubmitAlert}
+                  noValidate
+                  className="rounded-[20px] border border-[rgba(212,175,98,0.55)] bg-[#1D1D1D] px-[18px] py-5 shadow-[0_12px_32px_-8px_rgba(0,0,0,0.65),0_0_40px_-10px_rgba(212,175,98,0.18)]"
+                >
+                  <div className="mb-3.5 flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-[0.84rem] font-bold text-[#E8CD8C]">
+                      نوع التنبيه: {getCarAlertLabel(selectedAlert)}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={submissionStatus === 'submitting'}
+                      onClick={handleCloseComposer}
+                      aria-label="إغلاق النموذج"
+                      className="flex h-8 w-8 items-center justify-center rounded-full border border-[rgba(255,255,255,0.06)] bg-[rgba(255,255,255,0.05)] text-[#9A968F] transition-colors hover:border-[rgba(212,175,98,0.22)] hover:text-[#F2F0EB] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#D4AF62] disabled:opacity-50"
+                    >
+                      <X className="h-4 w-4" aria-hidden="true" />
+                    </button>
+                  </div>
+
+                  {/* Condition card sub-selection mapped strictly to existing server enums */}
+                  {selectedCardId === 'condition' && (
+                    <div className="mb-4">
+                      <span className="mb-2 block text-[0.82rem] font-semibold text-[#9A968F]">
+                        حدد نوع الحالة المطلوب إرسالها
+                      </span>
+                      <div className="flex flex-wrap gap-2">
+                        <button
+                          type="button"
+                          disabled={submissionStatus === 'submitting'}
+                          onClick={() => setSelectedAlert('doors_open')}
+                          className={`min-h-[40px] rounded-full border px-3.5 py-1.5 text-[0.8rem] transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#D4AF62] ${
+                            selectedAlert === 'doors_open'
+                              ? 'border-[#D4AF62] bg-[rgba(212,175,98,0.14)] font-bold text-[#E8CD8C]'
+                              : 'border-[rgba(255,255,255,0.06)] bg-[#141414] text-[#9A968F] hover:border-[rgba(212,175,98,0.22)] hover:text-[#F2F0EB]'
+                          }`}
+                        >
+                          أبواب أو نافذة مفتوحة
+                        </button>
+                        <button
+                          type="button"
+                          disabled={submissionStatus === 'submitting'}
+                          onClick={() => setSelectedAlert('vehicle_damaged')}
+                          className={`min-h-[40px] rounded-full border px-3.5 py-1.5 text-[0.8rem] transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#D4AF62] ${
+                            selectedAlert === 'vehicle_damaged'
+                              ? 'border-[#D4AF62] bg-[rgba(212,175,98,0.14)] font-bold text-[#E8CD8C]'
+                              : 'border-[rgba(255,255,255,0.06)] bg-[#141414] text-[#9A968F] hover:border-[rgba(212,175,98,0.22)] hover:text-[#F2F0EB]'
+                          }`}
+                        >
+                          السيارة تعرضت للضرر
+                        </button>
                       </div>
-                      <div className="text-base font-bold text-slate-900">
-                        {getCarAlertLabel(selectedAlert)}
-                      </div>
-                      {selectedAlert === 'other' && trimmedOtherDetails && (
-                        <p className="rounded-xl border border-slate-200 bg-white p-3 text-sm leading-relaxed text-slate-700 break-words">
-                          {trimmedOtherDetails}
-                        </p>
-                      )}
                     </div>
+                  )}
 
-                    {/* Feedback banner for non-terminal submission errors */}
-                    {submissionStatus === 'rate_limited' && (
-                      <div
-                        role="alert"
-                        className="flex items-start gap-2.5 rounded-xl border border-amber-200 bg-amber-50 p-3.5 text-sm text-amber-900"
-                      >
-                        <Clock className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" aria-hidden="true" />
-                        <span>
-                          تم تجاوز الحد المسموح للإرسال حاليًا، يُرجى الانتظار قليلًا ثم المحاولة مجددًا.
+                  {/* Custom details field & quick chips when "other" is selected */}
+                  {selectedAlert === 'other' ? (
+                    <>
+                      <div className="mb-3.5">
+                        <span className="mb-2 block text-[0.82rem] font-semibold text-[#9A968F]">
+                          عبارات سريعة (اختياري)
                         </span>
+                        <div className="flex flex-wrap gap-2">
+                          {OTHER_QUICK_CHIPS.map((chip) => (
+                            <button
+                              key={chip}
+                              type="button"
+                              disabled={submissionStatus === 'submitting'}
+                              onClick={() => handleChipAppend(chip)}
+                              className="min-h-[36px] rounded-full border border-[rgba(255,255,255,0.06)] bg-[#141414] px-3 py-1.5 text-[0.78rem] text-[#9A968F] transition-colors hover:border-[rgba(212,175,98,0.22)] hover:text-[#F2F0EB] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#D4AF62]"
+                            >
+                              {chip}
+                            </button>
+                          ))}
+                        </div>
                       </div>
-                    )}
 
-                    {submissionStatus === 'security_failed' && (
-                      <div
-                        role="alert"
-                        className="flex items-start gap-2.5 rounded-xl border border-red-200 bg-red-50 p-3.5 text-sm text-red-900"
-                      >
-                        <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-red-700" aria-hidden="true" />
-                        <span>
-                          فشل التحقق الأمني أو انتهت صلاحيته، يُرجى إكمال التحقق ثم إعادة الإرسال.
-                        </span>
+                      <div className="mb-4">
+                        <label
+                          htmlFor={detailsFieldId}
+                          className="mb-2 block text-[0.82rem] font-semibold text-[#9A968F]"
+                        >
+                          رسالتك لصاحب السيارة
+                        </label>
+                        <textarea
+                          id={detailsFieldId}
+                          value={otherDetails}
+                          maxLength={MAX_OTHER_DETAILS_LENGTH}
+                          rows={4}
+                          disabled={submissionStatus === 'submitting'}
+                          onChange={(e) => {
+                            setOtherDetails(e.target.value);
+                            if (detailsValidationError) {
+                              setDetailsValidationError(null);
+                            }
+                          }}
+                          placeholder="اكتب رسالتك الواضحة لصاحب السيارة هنا..."
+                          className="w-full min-h-[96px] rounded-[14px] border border-[rgba(255,255,255,0.06)] bg-[#141414] px-3.5 py-3 text-[0.92rem] leading-relaxed text-[#F2F0EB] placeholder:text-[#6E6A63] focus:border-[#D4AF62] focus:outline-none focus:ring-2 focus:ring-[rgba(212,175,98,0.16)] disabled:opacity-60"
+                        />
+                        <div className="mt-1.5 flex items-center justify-between text-[0.74rem] text-[#6E6A63]">
+                          <span>يصل التنبيه بخصوصية تامة دون كشف بياناتك</span>
+                          <span className="font-mono tabular-nums" aria-live="polite">
+                            {otherDetails.length} / {MAX_OTHER_DETAILS_LENGTH}
+                          </span>
+                        </div>
+                        {detailsValidationError && (
+                          <p
+                            role="alert"
+                            className="mt-2 flex items-center gap-1.5 text-[0.8rem] text-[#C95B5B]"
+                          >
+                            <AlertCircle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                            <span>{detailsValidationError}</span>
+                          </p>
+                        )}
                       </div>
-                    )}
-
-                    {submissionStatus === 'submit_error' && (
-                      <div
-                        role="alert"
-                        className="flex items-start gap-2.5 rounded-xl border border-red-200 bg-red-50 p-3.5 text-sm text-red-900"
-                      >
-                        <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-red-700" aria-hidden="true" />
-                        <span>
-                          تعذر إرسال التنبيه إلى الخادم حاليًا، يُرجى المحاولة مرة أخرى لاحقًا.
-                        </span>
-                      </div>
-                    )}
-
-                    {/* Cloudflare Turnstile widget rendered strictly at submit step */}
-                    <div className="space-y-1.5">
-                      <div className="text-xs font-medium text-slate-600">
-                        التحقق الأمني لمنع الإرسال الآلي
-                      </div>
-                      <TurnstileWidget
-                        resetNonce={turnstileResetNonce}
-                        onTokenChange={setTurnstileToken}
-                      />
-                    </div>
-
-                    <div className="flex flex-col gap-2.5 sm:flex-row">
-                      <button
-                        type="button"
-                        disabled={
-                          submissionStatus === 'submitting' || !turnstileToken
-                        }
-                        onClick={handleSubmitAlert}
-                        className="inline-flex min-h-[50px] flex-1 items-center justify-center gap-2 rounded-xl bg-[#0D7A5F] px-5 py-3 text-sm font-semibold text-white transition-colors hover:bg-[#0A624C] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0D7A5F] disabled:cursor-not-allowed disabled:bg-slate-300 disabled:text-slate-600"
-                      >
-                        <Send className="h-4 w-4" aria-hidden="true" />
-                        <span>
-                          {submissionStatus === 'submitting'
-                            ? 'جاري إرسال التنبيه...'
-                            : 'تأكيد وإرسال التنبيه'}
-                        </span>
-                      </button>
-
+                    </>
+                  ) : (
+                    <div className="mb-4 rounded-[14px] border border-[rgba(255,255,255,0.06)] bg-[#141414] p-3.5 text-[0.8rem] leading-relaxed text-[#9A968F]">
+                      <p>سيُرسل هذا التنبيه مباشرةً إلى صاحب السيارة دون كشف هويتك.</p>
                       <button
                         type="button"
                         disabled={submissionStatus === 'submitting'}
-                        onClick={handleCancelConfirmation}
-                        className="inline-flex min-h-[50px] items-center justify-center rounded-xl border border-slate-200 bg-white px-5 py-3 text-sm font-semibold text-slate-700 transition-colors hover:bg-slate-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900 disabled:cursor-not-allowed disabled:opacity-60"
+                        onClick={handleSwitchToOther}
+                        className="mt-1.5 inline-flex min-h-[36px] items-center text-[0.78rem] font-bold text-[#D4AF62] underline-offset-4 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#D4AF62]"
                       >
-                        تعديل الاختيار
+                        أو كتابة رسالة مخصصة
                       </button>
                     </div>
+                  )}
+
+                  {/* Real submission error banners */}
+                  {submissionStatus === 'rate_limited' && (
+                    <div
+                      role="alert"
+                      className="mb-4 flex items-start gap-2 rounded-xl border border-[rgba(212,175,98,0.35)] bg-[rgba(212,175,98,0.1)] p-3 text-[0.82rem] text-[#E8CD8C]"
+                    >
+                      <Clock className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                      <span>
+                        تم تجاوز الحد المسموح للإرسال حاليًا، يُرجى الانتظار قليلًا ثم المحاولة مجددًا.
+                      </span>
+                    </div>
+                  )}
+
+                  {submissionStatus === 'security_failed' && (
+                    <div
+                      role="alert"
+                      className="mb-4 flex items-start gap-2 rounded-xl border border-[rgba(201,91,91,0.35)] bg-[rgba(201,91,91,0.12)] p-3 text-[0.82rem] text-[#F2F0EB]"
+                    >
+                      <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-[#C95B5B]" aria-hidden="true" />
+                      <span>
+                        فشل التحقق الأمني أو انتهت صلاحيته، يُرجى إكمال التحقق ثم إعادة الإرسال.
+                      </span>
+                    </div>
+                  )}
+
+                  {submissionStatus === 'submit_error' && (
+                    <div
+                      role="alert"
+                      className="mb-4 flex items-start gap-2 rounded-xl border border-[rgba(201,91,91,0.35)] bg-[rgba(201,91,91,0.12)] p-3 text-[0.82rem] text-[#F2F0EB]"
+                    >
+                      <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-[#C95B5B]" aria-hidden="true" />
+                      <span>
+                        تعذر إرسال التنبيه إلى الخادم حاليًا، يُرجى المحاولة مرة أخرى لاحقًا.
+                      </span>
+                    </div>
+                  )}
+
+                  {/* Real Cloudflare Turnstile Widget */}
+                  <div className="mb-4">
+                    <span className="mb-2 block text-[0.78rem] font-medium text-[#9A968F]">
+                      التحقق الأمني لمنع الإرسال الآلي
+                    </span>
+                    <TurnstileWidget
+                      resetNonce={turnstileResetNonce}
+                      onTokenChange={setTurnstileToken}
+                    />
                   </div>
-                )}
-            </div>
-          )}
-        </section>
-      </div>
+
+                  <button
+                    type="submit"
+                    disabled={submissionStatus === 'submitting' || !turnstileToken}
+                    className="qreza-gold-btn text-base focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#E8CD8C]"
+                  >
+                    <span>
+                      {submissionStatus === 'submitting'
+                        ? 'جاري إرسال التنبيه...'
+                        : 'إرسال التنبيه'}
+                    </span>
+                    <Send className="h-[19px] w-[19px]" aria-hidden="true" />
+                  </button>
+                </form>
+              </div>
+            )}
+          </>
+        )}
+      </section>
     </div>
   );
 }

@@ -20,26 +20,30 @@ export default function App() {
   const route = matchVisitorRoute(pathname);
 
   return (
-    <div className="flex min-h-dvh flex-col bg-[#F6F7F9] text-[#0F172A]">
-      <VisitorHeader />
+    <div className="qreza-page-wrap">
+      <div className="qreza-app-shell">
+        <VisitorHeader />
 
-      <main className="flex-1">
-        {route.kind === 'qr' && (
-          <ServiceDispatcher token={route.token} serviceCode="car" />
-        )}
-        {route.kind === 'home' && <VisitorHomePage />}
-        {route.kind === 'not_found' && <VisitorNotFoundPage />}
-      </main>
+        <main className="flex-1">
+          {route.kind === 'qr' && (
+            <ServiceDispatcher token={route.token} serviceCode="car" />
+          )}
+          {route.kind === 'home' && <VisitorHomePage />}
+          {route.kind === 'not_found' && <VisitorNotFoundPage />}
+        </main>
 
-      <footer className="border-t border-slate-200/80 bg-white/70 py-4 text-center text-xs text-slate-500">
-        <div className="mx-auto max-w-5xl px-4 sm:px-6">
-          <span>QREZA Visitor</span>
-          <span className="mx-2" aria-hidden="true">
-            ·
-          </span>
-          <span>بوابة التواصل العامة عبر رموز QR</span>
-        </div>
-      </footer>
+        <footer className="mt-8 border-t border-[rgba(255,255,255,0.06)] pt-5 text-center">
+          <div className="font-brand text-[1.05rem] font-bold text-[#D4AF62]">
+            QREZA
+          </div>
+          <div className="font-en mt-1 text-[0.72rem] uppercase text-[#9A968F]">
+            Smart Vehicle Communication
+          </div>
+          <p className="mt-2.5 text-[0.72rem] text-[#6E6A63]">
+            التواصل يتم بخصوصية تامة عبر منصة QREZA دون كشف بيانات الزائر
+          </p>
+        </footer>
+      </div>
     </div>
   );
 }

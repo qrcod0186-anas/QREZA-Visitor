@@ -5,6 +5,7 @@ export interface CfEnv {
   SUPABASE_ANON_KEY?: string;
   TURNSTILE_SECRET_KEY?: string;
   ALLOWED_ORIGINS?: string;
+  APP_URL?: string;
 }
 
 export interface CfPagesContext {
@@ -13,6 +14,7 @@ export interface CfPagesContext {
 }
 
 export const OPAQUE_TOKEN_REGEX = /^[A-Za-z0-9_-]{16,256}$/;
+export const MAX_API_BODY_BYTES = 16 * 1024;
 
 export const ALLOWED_ALERT_TYPES = new Set([
   'blocking_road',
@@ -22,45 +24,101 @@ export const ALLOWED_ALERT_TYPES = new Set([
   'other',
 ]);
 
-export function buildCorsHeaders(request: Request, env: CfEnv): Record<string, string> | null {
-  const origin = request.headers.get('Origin');
-  if (!origin) {
-    return {
-      'Referrer-Policy': 'no-referrer',
-      'X-Content-Type-Options': 'nosniff',
-      'Cache-Control': 'no-store',
-    };
-  }
+export function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
 
-  const allowed = new Set(
-    (env.ALLOWED_ORIGINS || 'https://qreza.pages.dev')
-      .split(',')
-      .map((s) => s.trim())
-      .filter(Boolean)
-  );
-
-  let sameHost = false;
-  try {
-    const reqUrl = new URL(request.url);
-    const originUrl = new URL(origin);
-    sameHost = reqUrl.origin === originUrl.origin;
-  } catch {
-    sameHost = false;
-  }
-
-  if (!sameHost && !allowed.has(origin)) {
-    return null;
-  }
-
-  return {
-    'Access-Control-Allow-Origin': origin,
-    'Access-Control-Allow-Methods': 'POST, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type',
-    Vary: 'Origin',
+export function buildSecurityHeaders(
+  request: Request,
+  env: CfEnv
+): Record<string, string> | null {
+  const baseHeaders: Record<string, string> = {
     'Referrer-Policy': 'no-referrer',
     'X-Content-Type-Options': 'nosniff',
     'Cache-Control': 'no-store',
   };
+
+  const origin = request.headers.get('Origin');
+  if (!origin) {
+    return baseHeaders;
+  }
+
+  let originUrl: URL;
+  let reqUrl: URL;
+  try {
+    originUrl = new URL(origin);
+    reqUrl = new URL(request.url);
+  } catch {
+    return null;
+  }
+
+  const isSameOrigin = originUrl.origin === reqUrl.origin;
+
+  const configuredOrigins = new Set(
+    (env.ALLOWED_ORIGINS || '')
+      .split(',')
+      .map((item) => item.trim())
+      .filter(Boolean)
+  );
+
+  if (env.APP_URL) {
+    try {
+      configuredOrigins.add(new URL(env.APP_URL).origin);
+    } catch {
+      // Ignore malformed APP_URL
+    }
+  }
+
+  const isConfiguredOrigin = configuredOrigins.has(originUrl.origin);
+
+  if (!isSameOrigin && !isConfiguredOrigin) {
+    return null;
+  }
+
+  if (isConfiguredOrigin && !isSameOrigin) {
+    return {
+      ...baseHeaders,
+      'Access-Control-Allow-Origin': originUrl.origin,
+      'Access-Control-Allow-Methods': 'POST, OPTIONS',
+      'Access-Control-Allow-Headers': 'Content-Type',
+      Vary: 'Origin',
+    };
+  }
+
+  return baseHeaders;
+}
+
+export async function parseBoundedJsonBody(
+  request: Request
+): Promise<{ok: true; data: Record<string, unknown>} | {ok: false; reason: 'too_large' | 'invalid_json'}> {
+  const contentLengthHeader = request.headers.get('Content-Length');
+  if (contentLengthHeader) {
+    const declaredLength = Number(contentLengthHeader);
+    if (Number.isFinite(declaredLength) && declaredLength > MAX_API_BODY_BYTES) {
+      return {ok: false, reason: 'too_large'};
+    }
+  }
+
+  let rawText = '';
+  try {
+    rawText = await request.text();
+  } catch {
+    return {ok: false, reason: 'invalid_json'};
+  }
+
+  if (new TextEncoder().encode(rawText).byteLength > MAX_API_BODY_BYTES) {
+    return {ok: false, reason: 'too_large'};
+  }
+
+  try {
+    const parsed: unknown = JSON.parse(rawText);
+    if (!isPlainObject(parsed)) {
+      return {ok: false, reason: 'invalid_json'};
+    }
+    return {ok: true, data: parsed};
+  } catch {
+    return {ok: false, reason: 'invalid_json'};
+  }
 }
 
 export async function sha256Hex(rawToken: string): Promise<string> {
@@ -92,10 +150,7 @@ export function sanitizePublicCarPayload(raw: Record<string, unknown>) {
       ? raw.ownerDisplayName.trim().slice(0, 120)
       : null;
 
-  const rawVehicle =
-    raw.vehicle && typeof raw.vehicle === 'object'
-      ? (raw.vehicle as Record<string, unknown>)
-      : null;
+  const rawVehicle = isPlainObject(raw.vehicle) ? raw.vehicle : null;
 
   const vehicle = rawVehicle
     ? {
@@ -117,10 +172,7 @@ export function sanitizePublicCarPayload(raw: Record<string, unknown>) {
   const hasVehicleDetails =
     vehicle && (vehicle.label !== null || vehicle.color !== null || vehicle.plateHint !== null);
 
-  const rawContact =
-    raw.contact && typeof raw.contact === 'object'
-      ? (raw.contact as Record<string, unknown>)
-      : null;
+  const rawContact = isPlainObject(raw.contact) ? raw.contact : null;
 
   const phoneAllowed = Boolean(rawContact?.phoneAllowed === true);
   const rawPhone =

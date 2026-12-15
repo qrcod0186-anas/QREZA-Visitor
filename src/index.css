@@ -1,24 +1,311 @@
 @import "tailwindcss";
 
-@theme {
-  --font-display: "Readex Pro", "IBM Plex Sans Arabic", system-ui, sans-serif;
-  --font-sans: "IBM Plex Sans Arabic", system-ui, -apple-system, sans-serif;
-  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, monospace;
+:root {
+  /* Core Luxury Palette */
+  --bg-primary: #101010;
+  --bg-elevated: #161616;
+  --bg-card: #1D1D1D;
+  --bg-card-hover: #242424;
+  --bg-input: #141414;
+
+  /* Gold Accents */
+  --gold-primary: #D4AF62;
+  --gold-light: #E8CD8C;
+  --gold-muted: rgba(212, 175, 98, 0.14);
+  --gold-border: rgba(212, 175, 98, 0.22);
+  --gold-border-strong: rgba(212, 175, 98, 0.55);
+
+  /* Typography Colors */
+  --text-primary: #F2F0EB;
+  --text-secondary: #9A968F;
+  --text-muted: #6E6A63;
+  --text-on-gold: #101010;
+
+  /* Semantic Status Colors */
+  --status-success: #4E9F72;
+  --status-success-bg: rgba(78, 159, 114, 0.12);
+  --status-warning: #D4AF62;
+  --status-error: #C95B5B;
+  --status-error-bg: rgba(201, 91, 91, 0.12);
+
+  /* Borders & Shadows */
+  --border-subtle: rgba(255, 255, 255, 0.06);
+  --shadow-card: 0 12px 32px -8px rgba(0, 0, 0, 0.65);
+  --shadow-gold-glow: 0 0 40px -10px rgba(212, 175, 98, 0.18);
+
+  /* Radii & Transitions */
+  --radius-sm: 10px;
+  --radius-md: 14px;
+  --radius-lg: 20px;
+  --radius-full: 9999px;
+  --ease-luxury: cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 @layer base {
-  html {
-    font-family: var(--font-sans);
+  *, *::before, *::after {
+    box-sizing: border-box;
     -webkit-tap-highlight-color: transparent;
   }
 
-  h1, h2, h3, .font-display {
-    font-family: var(--font-display);
+  html {
+    font-size: 16px;
+    scroll-behavior: smooth;
+    background-color: var(--bg-primary);
+    color: var(--text-primary);
+    font-family: "Tajawal", -apple-system, BlinkMacSystemFont, sans-serif;
   }
+
+  body {
+    font-family: "Tajawal", -apple-system, BlinkMacSystemFont, sans-serif;
+    background-color: var(--bg-primary);
+    color: var(--text-primary);
+    line-height: 1.6;
+    min-height: 100dvh;
+    overflow-x: hidden;
+    background-image: radial-gradient(
+      circle at 50% 0%,
+      rgba(212, 175, 98, 0.07) 0%,
+      rgba(16, 16, 16, 0) 52%
+    );
+  }
+}
+
+.font-brand {
+  font-family: "Cinzel", serif;
+  letter-spacing: 0.18em;
+}
+
+.font-en {
+  font-family: "Plus Jakarta Sans", sans-serif;
+  letter-spacing: 0.14em;
 }
 
 .text-balance {
   text-wrap: balance;
+}
+
+/* Luxury App Shell */
+.qreza-page-wrap {
+  min-height: 100dvh;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.qreza-app-shell {
+  width: 100%;
+  max-width: 500px;
+  min-height: 100dvh;
+  padding: 0 18px 36px;
+  display: flex;
+  flex-direction: column;
+  position: relative;
+}
+
+@media (min-width: 640px) {
+  .qreza-page-wrap {
+    padding: 24px 16px;
+    justify-content: center;
+  }
+
+  .qreza-app-shell {
+    min-height: auto;
+    border: 1px solid var(--border-subtle);
+    border-radius: 28px;
+    background-color: rgba(18, 18, 18, 0.85);
+    box-shadow: 0 24px 64px rgba(0, 0, 0, 0.85), 0 0 0 1px rgba(212, 175, 98, 0.08);
+    padding: 8px 26px 40px;
+  }
+}
+
+/* Minimalist Header */
+.qreza-header {
+  padding: 24px 0 16px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  border-bottom: 1px solid var(--border-subtle);
+  position: relative;
+}
+
+.qreza-brand-wordmark {
+  font-size: 1.55rem;
+  font-weight: 700;
+  color: var(--text-primary);
+  background: linear-gradient(135deg, #F2F0EB 20%, #E8CD8C 65%, #D4AF62 100%);
+  -webkit-background-clip: text;
+  -webkit-text-fill-color: transparent;
+  line-height: 1.1;
+}
+
+.qreza-brand-subtitle {
+  margin-top: 6px;
+  font-size: 0.68rem;
+  font-weight: 600;
+  color: var(--gold-primary);
+  text-transform: uppercase;
+  letter-spacing: 0.24em;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.qreza-brand-subtitle::before,
+.qreza-brand-subtitle::after {
+  content: "";
+  width: 14px;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, var(--gold-border-strong));
+}
+
+.qreza-brand-subtitle::after {
+  background: linear-gradient(90deg, var(--gold-border-strong), transparent);
+}
+
+/* Ambient Vehicle Showcase */
+.qreza-vehicle-showcase {
+  position: relative;
+  width: 100%;
+  height: 158px;
+  margin: 0 auto 14px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--radius-lg);
+  background: radial-gradient(
+    ellipse at 50% 60%,
+    rgba(212, 175, 98, 0.12) 0%,
+    rgba(22, 22, 22, 0.55) 68%,
+    transparent 100%
+  );
+  border: 1px solid rgba(212, 175, 98, 0.14);
+  overflow: hidden;
+}
+
+.qreza-ambient-beam {
+  position: absolute;
+  top: -30%;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 75%;
+  height: 110%;
+  background: radial-gradient(circle, rgba(232, 205, 140, 0.12) 0%, transparent 70%);
+  pointer-events: none;
+  animation: qrezaCalmPulse 6s ease-in-out infinite;
+}
+
+@keyframes qrezaCalmPulse {
+  0%, 100% {
+    opacity: 0.65;
+    transform: translateX(-50%) scale(0.98);
+  }
+  50% {
+    opacity: 1;
+    transform: translateX(-50%) scale(1.04);
+  }
+}
+
+/* Vehicle Identity Card */
+.qreza-vehicle-card {
+  background-color: var(--bg-card);
+  border: 1px solid var(--gold-border);
+  border-radius: var(--radius-lg);
+  padding: 18px 20px;
+  margin-bottom: 26px;
+  box-shadow: var(--shadow-card);
+  position: relative;
+  overflow: hidden;
+}
+
+.qreza-vehicle-card::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 18%;
+  right: 18%;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, var(--gold-primary), transparent);
+  opacity: 0.65;
+}
+
+/* Alert Option Cards */
+.qreza-alert-btn {
+  width: 100%;
+  min-height: 64px;
+  background-color: var(--bg-card);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  padding: 14px 16px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  text-align: right;
+  color: var(--text-primary);
+  cursor: pointer;
+  transition:
+    transform 0.25s var(--ease-luxury),
+    background-color 0.25s var(--ease-luxury),
+    border-color 0.25s var(--ease-luxury),
+    box-shadow 0.25s var(--ease-luxury);
+}
+
+.qreza-alert-btn:hover:not(:disabled) {
+  background-color: var(--bg-card-hover);
+  border-color: var(--gold-border);
+  transform: translateY(-1px);
+}
+
+.qreza-alert-btn:active:not(:disabled) {
+  transform: scale(0.985);
+}
+
+.qreza-alert-btn.is-selected {
+  background: linear-gradient(
+    135deg,
+    rgba(212, 175, 98, 0.13) 0%,
+    rgba(29, 29, 29, 0.98) 100%
+  );
+  border-color: var(--gold-primary);
+  box-shadow: 0 8px 24px -6px rgba(212, 175, 98, 0.18);
+}
+
+.qreza-gold-btn {
+  width: 100%;
+  min-height: 54px;
+  border: none;
+  border-radius: var(--radius-md);
+  background: linear-gradient(135deg, var(--gold-light) 0%, var(--gold-primary) 100%);
+  color: var(--text-on-gold);
+  font-weight: 800;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  cursor: pointer;
+  box-shadow: 0 8px 20px -4px rgba(212, 175, 98, 0.35);
+  transition:
+    transform 0.2s var(--ease-luxury),
+    filter 0.2s ease,
+    box-shadow 0.2s ease;
+}
+
+.qreza-gold-btn:hover:not(:disabled) {
+  filter: brightness(1.05);
+  box-shadow: 0 10px 26px -4px rgba(212, 175, 98, 0.45);
+}
+
+.qreza-gold-btn:active:not(:disabled) {
+  transform: scale(0.985);
+}
+
+.qreza-gold-btn:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+  box-shadow: none;
 }
 
 @media (prefers-reduced-motion: reduce) {

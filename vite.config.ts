@@ -2,13 +2,117 @@ import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import fs from 'fs';
 import path from 'path';
-import {defineConfig} from 'vite';
+import {defineConfig, loadEnv, type Plugin} from 'vite';
+import type {CfEnv} from './functions/_lib/carSecurity';
+import {
+  onRequestOptions as resolveOptions,
+  onRequestPost as resolvePost,
+} from './functions/api/public/car/resolve';
+import {
+  onRequestOptions as alertOptions,
+  onRequestPost as alertPost,
+} from './functions/api/public/car/alert';
 
-export default defineConfig(() => {
+function pagesFunctionsDevBridge(cfEnv: CfEnv): Plugin {
+  return {
+    name: 'pages-functions-dev-bridge',
+    apply: 'serve',
+    configureServer(server) {
+      server.middlewares.use(async (req, res, next) => {
+        const rawUrl = req.url || '/';
+        const pathname = rawUrl.split('?')[0];
+
+        if (
+          pathname !== '/api/public/car/resolve' &&
+          pathname !== '/api/public/car/alert'
+        ) {
+          next();
+          return;
+        }
+
+        const method = (req.method || 'GET').toUpperCase();
+        const host = req.headers.host || 'localhost:3000';
+        const protocol =
+          (req.headers['x-forwarded-proto'] as string | undefined) || 'http';
+        const fullUrl = `${protocol}://${host}${rawUrl}`;
+
+        const chunks: Buffer[] = [];
+        if (method !== 'GET' && method !== 'HEAD') {
+          for await (const chunk of req) {
+            chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+          }
+        }
+        const bodyBuffer = Buffer.concat(chunks);
+
+        const webHeaders = new Headers();
+        for (const [key, value] of Object.entries(req.headers)) {
+          if (typeof value === 'string') {
+            webHeaders.set(key, value);
+          } else if (Array.isArray(value)) {
+            webHeaders.set(key, value.join(', '));
+          }
+        }
+
+        const webRequest = new Request(fullUrl, {
+          method,
+          headers: webHeaders,
+          body:
+            method === 'GET' || method === 'HEAD' || method === 'OPTIONS'
+              ? undefined
+              : bodyBuffer,
+        });
+
+        let webResponse: Response;
+        if (pathname === '/api/public/car/resolve') {
+          if (method === 'OPTIONS') {
+            webResponse = await resolveOptions({request: webRequest, env: cfEnv});
+          } else if (method === 'POST') {
+            webResponse = await resolvePost({request: webRequest, env: cfEnv});
+          } else {
+            webResponse = new Response(null, {status: 405});
+          }
+        } else {
+          if (method === 'OPTIONS') {
+            webResponse = await alertOptions({request: webRequest, env: cfEnv});
+          } else if (method === 'POST') {
+            webResponse = await alertPost({request: webRequest, env: cfEnv});
+          } else {
+            webResponse = new Response(null, {status: 405});
+          }
+        }
+
+        res.statusCode = webResponse.status;
+        webResponse.headers.forEach((value, key) => {
+          res.setHeader(key, value);
+        });
+        const responseBytes = Buffer.from(await webResponse.arrayBuffer());
+        res.end(responseBytes);
+      });
+    },
+  };
+}
+
+export default defineConfig(({mode}) => {
+  const loaded = loadEnv(mode, process.cwd(), '');
+  const cfEnv: CfEnv = {
+    SUPABASE_URL: process.env.SUPABASE_URL || loaded.SUPABASE_URL,
+    SUPABASE_CAR_PAGE_FUNCTION_URL:
+      process.env.SUPABASE_CAR_PAGE_FUNCTION_URL || loaded.SUPABASE_CAR_PAGE_FUNCTION_URL,
+    SUPABASE_SUBMIT_ALERT_FUNCTION_URL:
+      process.env.SUPABASE_SUBMIT_ALERT_FUNCTION_URL ||
+      loaded.SUPABASE_SUBMIT_ALERT_FUNCTION_URL,
+    SUPABASE_ANON_KEY: process.env.SUPABASE_ANON_KEY || loaded.SUPABASE_ANON_KEY,
+    TURNSTILE_SECRET_KEY:
+      process.env.TURNSTILE_SECRET_KEY || loaded.TURNSTILE_SECRET_KEY,
+    ALLOWED_ORIGINS: process.env.ALLOWED_ORIGINS || loaded.ALLOWED_ORIGINS,
+    APP_URL: process.env.APP_URL || loaded.APP_URL,
+  };
+
   return {
     plugins: [
       react(),
       tailwindcss(),
+      pagesFunctionsDevBridge(cfEnv),
       // Copies src/assets into dist/ so root-relative URLs like
       // "/src/assets/images/..." (e.g. generate_image output) still resolve
       // in production builds. Do not remove.

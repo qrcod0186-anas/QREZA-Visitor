@@ -67,7 +67,7 @@ export function TurnstileWidget({resetNonce, onTokenChange}: TurnstileWidgetProp
       widgetIdRef.current = window.turnstile.render(containerRef.current, {
         sitekey: siteKey,
         language: 'ar',
-        theme: 'light',
+        theme: 'dark',
         callback: (token: string) => {
           if (!cancelled) {
             setWidgetError(false);
@@ -153,9 +153,9 @@ export function TurnstileWidget({resetNonce, onTokenChange}: TurnstileWidgetProp
 
   if (!siteKey) {
     return (
-      <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-3.5 text-xs leading-relaxed text-amber-900">
+      <div className="rounded-[14px] border border-[rgba(212,175,98,0.3)] bg-[#141414] p-3.5 text-xs leading-relaxed text-[#E8CD8C]">
         <div className="flex items-start gap-2.5">
-          <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" aria-hidden="true" />
+          <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-[#D4AF62]" aria-hidden="true" />
           <span>
             التحقق الأمني عبر Turnstile غير مفعّل في إعدادات النشر الحالية، لذا يتعذر إتمام الإرسال حتى ربط مفتاح التحقق العام.
           </span>
@@ -165,10 +165,10 @@ export function TurnstileWidget({resetNonce, onTokenChange}: TurnstileWidgetProp
   }
 
   return (
-    <div className="space-y-2">
+    <div className="space-y-2 rounded-[14px] border border-[rgba(255,255,255,0.06)] bg-[#141414] p-3">
       <div ref={containerRef} className="min-h-[65px] overflow-x-auto" />
       {widgetError && (
-        <p className="text-xs text-red-700">
+        <p className="text-xs text-[#C95B5B]">
           تعذر تحميل التحقق الأمني، يُرجى التحقق من الاتصال وإعادة المحاولة.
         </p>
       )}

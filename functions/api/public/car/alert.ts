@@ -1,67 +1,78 @@
 import {
   ALLOWED_ALERT_TYPES,
-  buildCorsHeaders,
+  buildSecurityHeaders,
   type CfPagesContext,
+  isPlainObject,
   OPAQUE_TOKEN_REGEX,
+  parseBoundedJsonBody,
   sha256Hex,
 } from '../../../_lib/carSecurity';
 
+function jsonResponse(
+  payload: Record<string, unknown>,
+  status: number,
+  headers: Record<string, string>
+): Response {
+  return new Response(JSON.stringify(payload), {
+    status,
+    headers: {...headers, 'Content-Type': 'application/json'},
+  });
+}
+
 export async function onRequestOptions(context: CfPagesContext): Promise<Response> {
-  const headers = buildCorsHeaders(context.request, context.env);
+  const headers = buildSecurityHeaders(context.request, context.env);
   if (!headers) {
-    return new Response(JSON.stringify({status: 'forbidden'}), {status: 403});
+    return new Response(JSON.stringify({status: 'forbidden'}), {
+      status: 403,
+      headers: {'Content-Type': 'application/json'},
+    });
   }
   return new Response(null, {status: 204, headers});
 }
 
 export async function onRequestPost(context: CfPagesContext): Promise<Response> {
-  const headers = buildCorsHeaders(context.request, context.env);
+  const headers = buildSecurityHeaders(context.request, context.env);
   if (!headers) {
-    return new Response(JSON.stringify({status: 'forbidden'}), {status: 403});
-  }
-
-  let body: Record<string, unknown> = {};
-  try {
-    body = (await context.request.json()) as Record<string, unknown>;
-  } catch {
-    return new Response(JSON.stringify({status: 'invalid_request'}), {
-      status: 400,
-      headers: {...headers, 'Content-Type': 'application/json'},
+    return new Response(JSON.stringify({status: 'forbidden'}), {
+      status: 403,
+      headers: {'Content-Type': 'application/json'},
     });
   }
 
-  const rawToken = typeof body.token === 'string' ? body.token.trim() : '';
-  const alertType = typeof body.alertType === 'string' ? body.alertType.trim() : '';
-  const details = typeof body.details === 'string' ? body.details.trim() : '';
+  const parsed = await parseBoundedJsonBody(context.request);
+  if (!parsed.ok) {
+    return jsonResponse(
+      {status: 'invalid_request'},
+      parsed.reason === 'too_large' ? 413 : 400,
+      headers
+    );
+  }
+
+  const rawToken =
+    typeof parsed.data.token === 'string' ? parsed.data.token.trim() : '';
+  const alertType =
+    typeof parsed.data.alertType === 'string' ? parsed.data.alertType.trim() : '';
+  const details =
+    typeof parsed.data.details === 'string' ? parsed.data.details.trim() : '';
   const turnstileToken =
-    typeof body.turnstileToken === 'string' ? body.turnstileToken.trim() : '';
+    typeof parsed.data.turnstileToken === 'string'
+      ? parsed.data.turnstileToken.trim()
+      : '';
 
   if (!OPAQUE_TOKEN_REGEX.test(rawToken)) {
-    return new Response(JSON.stringify({status: 'invalid_or_not_found'}), {
-      status: 404,
-      headers: {...headers, 'Content-Type': 'application/json'},
-    });
+    return jsonResponse({status: 'invalid_or_not_found'}, 404, headers);
   }
 
   if (!ALLOWED_ALERT_TYPES.has(alertType)) {
-    return new Response(JSON.stringify({status: 'invalid_request'}), {
-      status: 400,
-      headers: {...headers, 'Content-Type': 'application/json'},
-    });
+    return jsonResponse({status: 'invalid_request'}, 400, headers);
   }
 
   if (alertType === 'other' && (details.length === 0 || details.length > 1000)) {
-    return new Response(JSON.stringify({status: 'invalid_details'}), {
-      status: 400,
-      headers: {...headers, 'Content-Type': 'application/json'},
-    });
+    return jsonResponse({status: 'invalid_details'}, 400, headers);
   }
 
   if (!turnstileToken) {
-    return new Response(JSON.stringify({status: 'security_failed'}), {
-      status: 400,
-      headers: {...headers, 'Content-Type': 'application/json'},
-    });
+    return jsonResponse({status: 'security_failed'}, 400, headers);
   }
 
   const turnstileSecret = context.env.TURNSTILE_SECRET_KEY || '';
@@ -72,13 +83,11 @@ export async function onRequestPost(context: CfPagesContext): Promise<Response> 
       : '');
 
   if (!turnstileSecret || !submitFunctionUrl) {
-    return new Response(JSON.stringify({status: 'server_unavailable'}), {
-      status: 503,
-      headers: {...headers, 'Content-Type': 'application/json'},
-    });
+    return jsonResponse({status: 'server_unavailable'}, 503, headers);
   }
 
   try {
+    // Always verify Turnstile server-side with TURNSTILE_SECRET_KEY; never trust client flags.
     const formData = new URLSearchParams();
     formData.set('secret', turnstileSecret);
     formData.set('response', turnstileToken);
@@ -97,18 +106,14 @@ export async function onRequestPost(context: CfPagesContext): Promise<Response> 
     );
 
     if (!verifyRes.ok) {
-      return new Response(JSON.stringify({status: 'security_failed'}), {
-        status: 403,
-        headers: {...headers, 'Content-Type': 'application/json'},
-      });
+      return jsonResponse({status: 'security_failed'}, 403, headers);
     }
 
-    const verifyBody = (await verifyRes.json()) as {success?: boolean};
-    if (verifyBody.success !== true) {
-      return new Response(JSON.stringify({status: 'security_failed'}), {
-        status: 403,
-        headers: {...headers, 'Content-Type': 'application/json'},
-      });
+    const verifyBody = (await verifyRes.json().catch(() => null)) as {
+      success?: boolean;
+    } | null;
+    if (!verifyBody || verifyBody.success !== true) {
+      return jsonResponse({status: 'security_failed'}, 403, headers);
     }
 
     const tokenHash = await sha256Hex(rawToken);
@@ -127,51 +132,41 @@ export async function onRequestPost(context: CfPagesContext): Promise<Response> 
         token_hash: tokenHash,
         alert_type: alertType,
         details: alertType === 'other' ? details : null,
-        turnstile_verified: true,
       }),
     });
 
     if (upstream.status === 429) {
-      return new Response(JSON.stringify({status: 'rate_limited'}), {
-        status: 429,
-        headers: {...headers, 'Content-Type': 'application/json'},
-      });
+      return jsonResponse({status: 'rate_limited'}, 429, headers);
     }
 
     if (upstream.status === 403) {
-      const upstreamBody = (await upstream.json().catch(() => ({}))) as Record<string, unknown>;
+      const upstreamBody = await upstream.json().catch(() => null);
       const status =
-        upstreamBody.status === 'security_failed'
+        isPlainObject(upstreamBody) && upstreamBody.status === 'security_failed'
           ? 'security_failed'
           : 'blocked_visitor';
-      return new Response(JSON.stringify({status}), {
-        status: 403,
-        headers: {...headers, 'Content-Type': 'application/json'},
-      });
+      return jsonResponse({status}, 403, headers);
     }
 
     if (upstream.status === 404) {
-      return new Response(JSON.stringify({status: 'invalid_or_not_found'}), {
-        status: 404,
-        headers: {...headers, 'Content-Type': 'application/json'},
-      });
+      const upstreamBody = await upstream.json().catch(() => null);
+      if (
+        isPlainObject(upstreamBody) &&
+        (upstreamBody.code === 'NOT_FOUND' ||
+          (typeof upstreamBody.message === 'string' &&
+            upstreamBody.message.toLowerCase().includes('function was not found')))
+      ) {
+        return jsonResponse({status: 'server_unavailable'}, 503, headers);
+      }
+      return jsonResponse({status: 'invalid_or_not_found'}, 404, headers);
     }
 
     if (!upstream.ok) {
-      return new Response(JSON.stringify({status: 'server_unavailable'}), {
-        status: 503,
-        headers: {...headers, 'Content-Type': 'application/json'},
-      });
+      return jsonResponse({status: 'server_unavailable'}, 503, headers);
     }
 
-    return new Response(JSON.stringify({status: 'alert_success'}), {
-      status: 200,
-      headers: {...headers, 'Content-Type': 'application/json'},
-    });
+    return jsonResponse({status: 'alert_success'}, 200, headers);
   } catch {
-    return new Response(JSON.stringify({status: 'server_unavailable'}), {
-      status: 503,
-      headers: {...headers, 'Content-Type': 'application/json'},
-    });
+    return jsonResponse({status: 'server_unavailable'}, 503, headers);
   }
 }

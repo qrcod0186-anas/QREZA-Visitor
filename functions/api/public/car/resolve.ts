@@ -1,41 +1,56 @@
 import {
-  buildCorsHeaders,
+  buildSecurityHeaders,
   type CfPagesContext,
+  isPlainObject,
   OPAQUE_TOKEN_REGEX,
+  parseBoundedJsonBody,
   sanitizePublicCarPayload,
   sha256Hex,
 } from '../../../_lib/carSecurity';
 
+function jsonResponse(
+  payload: Record<string, unknown>,
+  status: number,
+  headers: Record<string, string>
+): Response {
+  return new Response(JSON.stringify(payload), {
+    status,
+    headers: {...headers, 'Content-Type': 'application/json'},
+  });
+}
+
 export async function onRequestOptions(context: CfPagesContext): Promise<Response> {
-  const headers = buildCorsHeaders(context.request, context.env);
+  const headers = buildSecurityHeaders(context.request, context.env);
   if (!headers) {
-    return new Response(JSON.stringify({status: 'forbidden'}), {status: 403});
+    return new Response(JSON.stringify({status: 'forbidden'}), {
+      status: 403,
+      headers: {'Content-Type': 'application/json'},
+    });
   }
   return new Response(null, {status: 204, headers});
 }
 
 export async function onRequestPost(context: CfPagesContext): Promise<Response> {
-  const headers = buildCorsHeaders(context.request, context.env);
+  const headers = buildSecurityHeaders(context.request, context.env);
   if (!headers) {
-    return new Response(JSON.stringify({status: 'forbidden'}), {status: 403});
-  }
-
-  let body: Record<string, unknown> = {};
-  try {
-    body = (await context.request.json()) as Record<string, unknown>;
-  } catch {
-    return new Response(JSON.stringify({status: 'invalid_or_not_found'}), {
-      status: 404,
-      headers: {...headers, 'Content-Type': 'application/json'},
+    return new Response(JSON.stringify({status: 'forbidden'}), {
+      status: 403,
+      headers: {'Content-Type': 'application/json'},
     });
   }
 
-  const rawToken = typeof body.token === 'string' ? body.token.trim() : '';
+  const parsed = await parseBoundedJsonBody(context.request);
+  if (!parsed.ok) {
+    if (parsed.reason === 'too_large') {
+      return jsonResponse({status: 'invalid_request'}, 413, headers);
+    }
+    return jsonResponse({status: 'invalid_or_not_found'}, 404, headers);
+  }
+
+  const rawToken =
+    typeof parsed.data.token === 'string' ? parsed.data.token.trim() : '';
   if (!OPAQUE_TOKEN_REGEX.test(rawToken)) {
-    return new Response(JSON.stringify({status: 'invalid_or_not_found'}), {
-      status: 404,
-      headers: {...headers, 'Content-Type': 'application/json'},
-    });
+    return jsonResponse({status: 'invalid_or_not_found'}, 404, headers);
   }
 
   const resolveFunctionUrl =
@@ -45,10 +60,7 @@ export async function onRequestPost(context: CfPagesContext): Promise<Response> 
       : '');
 
   if (!resolveFunctionUrl) {
-    return new Response(JSON.stringify({status: 'server_unavailable'}), {
-      status: 503,
-      headers: {...headers, 'Content-Type': 'application/json'},
-    });
+    return jsonResponse({status: 'server_unavailable'}, 503, headers);
   }
 
   try {
@@ -68,32 +80,36 @@ export async function onRequestPost(context: CfPagesContext): Promise<Response> 
     });
 
     if (upstream.status === 404) {
-      return new Response(JSON.stringify({status: 'invalid_or_not_found'}), {
-        status: 404,
-        headers: {...headers, 'Content-Type': 'application/json'},
-      });
+      const upstreamBody = await upstream.json().catch(() => null);
+      if (
+        isPlainObject(upstreamBody) &&
+        (upstreamBody.code === 'NOT_FOUND' ||
+          (typeof upstreamBody.message === 'string' &&
+            upstreamBody.message.toLowerCase().includes('function was not found')))
+      ) {
+        return jsonResponse({status: 'server_unavailable'}, 503, headers);
+      }
+      return jsonResponse({status: 'invalid_or_not_found'}, 404, headers);
     }
 
     if (upstream.status === 403) {
-      const upstreamBody = (await upstream.json().catch(() => ({}))) as Record<string, unknown>;
+      const upstreamBody = await upstream.json().catch(() => null);
       const status =
-        upstreamBody.status === 'visitor_blocked'
+        isPlainObject(upstreamBody) && upstreamBody.status === 'visitor_blocked'
           ? 'visitor_blocked'
           : 'inactive_or_suspended';
-      return new Response(JSON.stringify({status}), {
-        status: 403,
-        headers: {...headers, 'Content-Type': 'application/json'},
-      });
+      return jsonResponse({status}, 403, headers);
     }
 
     if (!upstream.ok) {
-      return new Response(JSON.stringify({status: 'server_unavailable'}), {
-        status: 503,
-        headers: {...headers, 'Content-Type': 'application/json'},
-      });
+      return jsonResponse({status: 'server_unavailable'}, 503, headers);
     }
 
-    const payload = (await upstream.json()) as Record<string, unknown>;
+    const payload = await upstream.json().catch(() => null);
+    if (!isPlainObject(payload)) {
+      return jsonResponse({status: 'server_unavailable'}, 503, headers);
+    }
+
     const sanitized = sanitizePublicCarPayload(payload);
     const statusCode =
       sanitized.status === 'valid'
@@ -105,14 +121,8 @@ export async function onRequestPost(context: CfPagesContext): Promise<Response> 
             ? 403
             : 503;
 
-    return new Response(JSON.stringify(sanitized), {
-      status: statusCode,
-      headers: {...headers, 'Content-Type': 'application/json'},
-    });
+    return jsonResponse(sanitized, statusCode, headers);
   } catch {
-    return new Response(JSON.stringify({status: 'server_unavailable'}), {
-      status: 503,
-      headers: {...headers, 'Content-Type': 'application/json'},
-    });
+    return jsonResponse({status: 'server_unavailable'}, 503, headers);
   }
 }

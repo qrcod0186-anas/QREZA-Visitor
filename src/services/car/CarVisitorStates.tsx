@@ -10,36 +10,34 @@ import type {VisitorPageStatus} from '../../types/visitor';
 export function CarVisitorLoadingState() {
   return (
     <div
-      className="mx-auto w-full max-w-5xl px-4 py-6 sm:px-6 sm:py-10"
+      className="py-6"
       aria-busy="true"
       aria-live="polite"
     >
-      <div className="mb-6 space-y-2.5">
-        <div className="h-7 w-64 max-w-full animate-pulse rounded-lg bg-slate-200/80" />
-        <div className="h-4 w-48 max-w-full animate-pulse rounded-md bg-slate-200/60" />
+      <div className="qreza-vehicle-showcase">
+        <div className="qreza-ambient-beam" aria-hidden="true" />
+        <div className="h-24 w-48 animate-pulse rounded-2xl bg-[#1D1D1D]" />
       </div>
 
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-        <div className="rounded-2xl border border-slate-200 bg-white p-6 lg:col-span-5">
-          <div className="space-y-4">
-            <div className="h-5 w-36 animate-pulse rounded-md bg-slate-200/80" />
-            <div className="h-12 w-full animate-pulse rounded-xl bg-slate-100" />
-            <div className="h-12 w-full animate-pulse rounded-xl bg-slate-100" />
-          </div>
-        </div>
-
-        <div className="rounded-2xl border border-slate-200 bg-white p-6 lg:col-span-7">
-          <div className="space-y-3">
-            <div className="h-5 w-44 animate-pulse rounded-md bg-slate-200/80" />
-            <div className="h-14 w-full animate-pulse rounded-xl bg-slate-100" />
-            <div className="h-14 w-full animate-pulse rounded-xl bg-slate-100" />
-            <div className="h-14 w-full animate-pulse rounded-xl bg-slate-100" />
-            <div className="h-14 w-full animate-pulse rounded-xl bg-slate-100" />
-          </div>
-        </div>
+      <div className="mb-6 space-y-2 text-center">
+        <div className="mx-auto h-6 w-36 animate-pulse rounded-lg bg-[#1D1D1D]" />
+        <div className="mx-auto h-4 w-64 max-w-full animate-pulse rounded-md bg-[#161616]" />
       </div>
 
-      <p className="mt-6 text-center text-sm text-slate-500">
+      <div className="qreza-vehicle-card space-y-3">
+        <div className="h-4 w-32 animate-pulse rounded bg-[#242424]" />
+        <div className="h-10 w-full animate-pulse rounded-xl bg-[#141414]" />
+        <div className="h-10 w-full animate-pulse rounded-xl bg-[#141414]" />
+      </div>
+
+      <div className="space-y-3">
+        <div className="h-16 w-full animate-pulse rounded-[14px] bg-[#1D1D1D]" />
+        <div className="h-16 w-full animate-pulse rounded-[14px] bg-[#1D1D1D]" />
+        <div className="h-16 w-full animate-pulse rounded-[14px] bg-[#1D1D1D]" />
+        <div className="h-16 w-full animate-pulse rounded-[14px] bg-[#1D1D1D]" />
+      </div>
+
+      <p className="mt-5 text-center text-sm text-[#9A968F]">
         جاري التحقق من رابط السيارة وتجهيز خيارات التواصل...
       </p>
     </div>
@@ -57,7 +55,7 @@ export function CarVisitorErrorState({status, onRetry}: ErrorStateProps) {
       case 'invalid_or_not_found':
         return {
           icon: Link2Off,
-          iconClass: 'bg-slate-100 text-slate-700',
+          iconClass: 'border-[rgba(212,175,98,0.22)] bg-[rgba(212,175,98,0.08)] text-[#D4AF62]',
           title: 'الرابط غير صحيح أو غير موجود',
           description:
             'تعذر العثور على صفحة سيارة مطابقة لهذا الرابط. تأكد من مسح رمز QR الصحيح المثبت على السيارة.',
@@ -66,7 +64,7 @@ export function CarVisitorErrorState({status, onRetry}: ErrorStateProps) {
       case 'inactive_or_suspended':
         return {
           icon: PauseCircle,
-          iconClass: 'bg-amber-50 text-amber-700',
+          iconClass: 'border-[rgba(212,175,98,0.35)] bg-[rgba(212,175,98,0.12)] text-[#E8CD8C]',
           title: 'هذا الكارت غير نشط أو موقوف حاليًا',
           description:
             'أوقف مالك الكارت استقبال التنبيهات مؤقتًا أو أن هذا الكارت لم يعد مفعلًا في الوقت الحالي.',
@@ -75,7 +73,7 @@ export function CarVisitorErrorState({status, onRetry}: ErrorStateProps) {
       case 'visitor_blocked':
         return {
           icon: Ban,
-          iconClass: 'bg-red-50 text-red-700',
+          iconClass: 'border-[rgba(201,91,91,0.35)] bg-[rgba(201,91,91,0.12)] text-[#C95B5B]',
           title: 'تعذر إتاحة هذه الصفحة حاليًا',
           description:
             'تم تقييد الوصول لإرسال التنبيهات مؤقتًا وفق ضوابط الحماية ومنع إساءة الاستخدام.',
@@ -85,7 +83,7 @@ export function CarVisitorErrorState({status, onRetry}: ErrorStateProps) {
       default:
         return {
           icon: AlertTriangle,
-          iconClass: 'bg-slate-100 text-slate-700',
+          iconClass: 'border-[rgba(212,175,98,0.28)] bg-[rgba(212,175,98,0.1)] text-[#D4AF62]',
           title: 'تعذر الاتصال بالخادم حاليًا',
           description:
             'حدث تعذر مؤقت أثناء تحميل بيانات صفحة السيارة. يُرجى التحقق من اتصالك بالإنترنت والمحاولة مرة أخرى.',
@@ -97,19 +95,19 @@ export function CarVisitorErrorState({status, onRetry}: ErrorStateProps) {
   const Icon = config.icon;
 
   return (
-    <div className="mx-auto flex w-full max-w-xl px-4 py-10 sm:px-6 sm:py-16">
-      <section className="w-full rounded-2xl border border-slate-200 bg-white p-6 text-center sm:p-8">
+    <div className="py-8">
+      <section className="qreza-vehicle-card text-center">
         <div
-          className={`mx-auto mb-5 flex h-14 w-14 items-center justify-center rounded-2xl ${config.iconClass}`}
+          className={`mx-auto mb-5 flex h-14 w-14 items-center justify-center rounded-2xl border ${config.iconClass}`}
         >
           <Icon className="h-7 w-7" aria-hidden="true" />
         </div>
 
-        <h1 className="font-display text-balance text-xl font-bold text-slate-900 sm:text-2xl">
+        <h1 className="text-balance text-xl font-extrabold text-[#F2F0EB] sm:text-2xl">
           {config.title}
         </h1>
 
-        <p className="mx-auto mt-3 max-w-md text-sm leading-relaxed text-slate-600 sm:text-base">
+        <p className="mx-auto mt-3 max-w-sm text-sm leading-relaxed text-[#9A968F]">
           {config.description}
         </p>
 
@@ -118,7 +116,7 @@ export function CarVisitorErrorState({status, onRetry}: ErrorStateProps) {
             <button
               type="button"
               onClick={onRetry}
-              className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-xl bg-slate-900 px-6 py-3 text-sm font-semibold text-white transition-colors hover:bg-slate-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900"
+              className="qreza-gold-btn text-[0.95rem] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#E8CD8C]"
             >
               <RefreshCw className="h-4 w-4" aria-hidden="true" />
               <span>إعادة المحاولة</span>
