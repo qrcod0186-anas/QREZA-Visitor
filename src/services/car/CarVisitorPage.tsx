@@ -280,6 +280,10 @@ export function CarVisitorPage({token}: CarVisitorPageProps) {
         setTurnstileToken(null);
         setTurnstileResetNonce((n) => n + 1);
       }
+    } catch {
+      setSubmissionStatus('security_failed');
+      setTurnstileToken(null);
+      setTurnstileResetNonce((n) => n + 1);
     } finally {
       isSubmittingRef.current = false;
     }

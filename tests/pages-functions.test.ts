@@ -12,6 +12,7 @@ import {
 import {submitCarVisitorAlert} from '../src/lib/carServiceApi';
 import {
   getOrCreateVisitorKey,
+  resetInMemoryVisitorKey,
   VISITOR_KEY_REGEX,
   VISITOR_KEY_STORAGE_KEY,
 } from '../src/lib/visitorIdentity';
@@ -61,35 +62,151 @@ function createMemoryStorage(): Storage {
   };
 }
 
-test('visitorIdentity: creates a >=32-byte key once and reuses it across calls and simulated page reloads', () => {
+function withMockWindow(mockWindow: unknown, fn: () => void): void {
+  const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'window');
+  Object.defineProperty(globalThis, 'window', {
+    configurable: true,
+    writable: true,
+    value: mockWindow,
+  });
+  try {
+    fn();
+  } finally {
+    if (descriptor) {
+      Object.defineProperty(globalThis, 'window', descriptor);
+    } else {
+      delete (globalThis as Record<string, unknown>).window;
+    }
+  }
+}
+
+test('visitorIdentity 1: localStorage works -> creates >=32-byte key once, saves, and reuses across reloads', () => {
+  resetInMemoryVisitorKey();
   const localStorageMock = createMemoryStorage();
   const sessionStorageMock = createMemoryStorage();
 
-  const firstKey = getOrCreateVisitorKey({
-    localStorage: localStorageMock,
-    sessionStorage: sessionStorageMock,
-  });
+  withMockWindow(
+    {localStorage: localStorageMock, sessionStorage: sessionStorageMock},
+    () => {
+      const firstKey = getOrCreateVisitorKey();
+      assert.match(firstKey, VISITOR_KEY_REGEX);
+      assert.equal(localStorageMock.getItem(VISITOR_KEY_STORAGE_KEY), firstKey);
 
-  assert.match(firstKey, VISITOR_KEY_REGEX);
-  assert.equal(localStorageMock.getItem(VISITOR_KEY_STORAGE_KEY), firstKey);
+      const secondKey = getOrCreateVisitorKey();
+      assert.equal(secondKey, firstKey);
 
-  // Subsequent call in same session reuses exact same key
-  const secondKey = getOrCreateVisitorKey({
-    localStorage: localStorageMock,
-    sessionStorage: sessionStorageMock,
-  });
-  assert.equal(secondKey, firstKey);
-
-  // Simulated reload with fresh sessionStorage still reads persisted localStorage key
-  const reloadedKey = getOrCreateVisitorKey({
-    localStorage: localStorageMock,
-    sessionStorage: createMemoryStorage(),
-  });
-  assert.equal(reloadedKey, firstKey);
+      // Simulated reload with fresh sessionStorage still reads persisted localStorage key
+      withMockWindow(
+        {localStorage: localStorageMock, sessionStorage: createMemoryStorage()},
+        () => {
+          const reloadedKey = getOrCreateVisitorKey();
+          assert.equal(reloadedKey, firstKey);
+        }
+      );
+    }
+  );
 });
 
-test('visitorIdentity: falls back to sessionStorage when localStorage throws', () => {
-  const throwingLocalStorage = {
+test('visitorIdentity 2: accessing window.localStorage getter throws -> falls back to sessionStorage without throwing', () => {
+  resetInMemoryVisitorKey();
+  const sessionStorageMock = createMemoryStorage();
+  const mockWindow = {sessionStorage: sessionStorageMock};
+  Object.defineProperty(mockWindow, 'localStorage', {
+    configurable: true,
+    get() {
+      throw new Error('SecurityError: localStorage access denied');
+    },
+  });
+
+  withMockWindow(mockWindow, () => {
+    const key1 = getOrCreateVisitorKey();
+    const key2 = getOrCreateVisitorKey();
+
+    assert.match(key1, VISITOR_KEY_REGEX);
+    assert.equal(key2, key1);
+    assert.equal(sessionStorageMock.getItem(VISITOR_KEY_STORAGE_KEY), key1);
+  });
+});
+
+test('visitorIdentity 3: localStorage.getItem throws -> falls back to sessionStorage', () => {
+  resetInMemoryVisitorKey();
+  let setItemCalled = false;
+  const brokenReadLocalStorage = {
+    getItem() {
+      throw new Error('localStorage.getItem blocked');
+    },
+    setItem() {
+      setItemCalled = true;
+    },
+  };
+  const sessionStorageMock = createMemoryStorage();
+
+  const key1 = getOrCreateVisitorKey({
+    localStorage: brokenReadLocalStorage,
+    sessionStorage: sessionStorageMock,
+  });
+  const key2 = getOrCreateVisitorKey({
+    localStorage: brokenReadLocalStorage,
+    sessionStorage: sessionStorageMock,
+  });
+
+  assert.match(key1, VISITOR_KEY_REGEX);
+  assert.equal(key2, key1);
+  assert.equal(setItemCalled, false);
+  assert.equal(sessionStorageMock.getItem(VISITOR_KEY_STORAGE_KEY), key1);
+});
+
+test('visitorIdentity 4: localStorage.setItem throws -> falls back to sessionStorage', () => {
+  resetInMemoryVisitorKey();
+  const brokenWriteLocalStorage = {
+    getItem() {
+      return null;
+    },
+    setItem() {
+      throw new Error('QuotaExceededError');
+    },
+  };
+  const sessionStorageMock = createMemoryStorage();
+
+  const key1 = getOrCreateVisitorKey({
+    localStorage: brokenWriteLocalStorage,
+    sessionStorage: sessionStorageMock,
+  });
+  const key2 = getOrCreateVisitorKey({
+    localStorage: brokenWriteLocalStorage,
+    sessionStorage: sessionStorageMock,
+  });
+
+  assert.match(key1, VISITOR_KEY_REGEX);
+  assert.equal(key2, key1);
+  assert.equal(sessionStorageMock.getItem(VISITOR_KEY_STORAGE_KEY), key1);
+});
+
+test('visitorIdentity 5: accessing window.sessionStorage getter throws -> falls back to memory without throwing', () => {
+  resetInMemoryVisitorKey();
+  const mockWindow = {};
+  Object.defineProperty(mockWindow, 'localStorage', {
+    configurable: true,
+    get() {
+      throw new Error('SecurityError: localStorage denied');
+    },
+  });
+  Object.defineProperty(mockWindow, 'sessionStorage', {
+    configurable: true,
+    get() {
+      throw new Error('SecurityError: sessionStorage denied');
+    },
+  });
+
+  withMockWindow(mockWindow, () => {
+    const key = getOrCreateVisitorKey();
+    assert.match(key, VISITOR_KEY_REGEX);
+  });
+});
+
+test('visitorIdentity 6: both storages unavailable -> reuses in-memory fallback key', () => {
+  resetInMemoryVisitorKey();
+  const throwingStorage = {
     getItem() {
       throw new Error('blocked');
     },
@@ -97,20 +214,119 @@ test('visitorIdentity: falls back to sessionStorage when localStorage throws', (
       throw new Error('blocked');
     },
   };
-  const sessionStorageMock = createMemoryStorage();
 
   const key1 = getOrCreateVisitorKey({
-    localStorage: throwingLocalStorage,
-    sessionStorage: sessionStorageMock,
+    localStorage: throwingStorage,
+    sessionStorage: throwingStorage,
   });
   const key2 = getOrCreateVisitorKey({
-    localStorage: throwingLocalStorage,
-    sessionStorage: sessionStorageMock,
+    localStorage: null,
+    sessionStorage: null,
   });
 
   assert.match(key1, VISITOR_KEY_REGEX);
   assert.equal(key2, key1);
-  assert.equal(sessionStorageMock.getItem(VISITOR_KEY_STORAGE_KEY), key1);
+});
+
+test('visitorIdentity 7: localStorage recovers after sessionStorage was used -> promotes same key to localStorage', () => {
+  resetInMemoryVisitorKey();
+  const sessionStorageMock = createMemoryStorage();
+
+  const unavailableWindow = {sessionStorage: sessionStorageMock};
+  Object.defineProperty(unavailableWindow, 'localStorage', {
+    configurable: true,
+    get() {
+      throw new Error('SecurityError');
+    },
+  });
+
+  let sessionKey = '';
+  withMockWindow(unavailableWindow, () => {
+    sessionKey = getOrCreateVisitorKey();
+  });
+  assert.match(sessionKey, VISITOR_KEY_REGEX);
+  assert.equal(sessionStorageMock.getItem(VISITOR_KEY_STORAGE_KEY), sessionKey);
+
+  const recoveredLocalStorage = createMemoryStorage();
+  withMockWindow(
+    {localStorage: recoveredLocalStorage, sessionStorage: sessionStorageMock},
+    () => {
+      const promotedKey = getOrCreateVisitorKey();
+      assert.equal(promotedKey, sessionKey);
+      assert.equal(recoveredLocalStorage.getItem(VISITOR_KEY_STORAGE_KEY), sessionKey);
+    }
+  );
+});
+
+test('visitorIdentity 8: invalid stored key is rejected and replaced with a new secure key', () => {
+  resetInMemoryVisitorKey();
+  const localStorageMock = createMemoryStorage();
+  const sessionStorageMock = createMemoryStorage();
+  localStorageMock.setItem(VISITOR_KEY_STORAGE_KEY, 'weak!invalid');
+  sessionStorageMock.setItem(VISITOR_KEY_STORAGE_KEY, 'short');
+
+  const key = getOrCreateVisitorKey({
+    localStorage: localStorageMock,
+    sessionStorage: sessionStorageMock,
+  });
+
+  assert.match(key, VISITOR_KEY_REGEX);
+  assert.notEqual(key, 'weak!invalid');
+  assert.notEqual(key, 'short');
+  assert.equal(localStorageMock.getItem(VISITOR_KEY_STORAGE_KEY), key);
+});
+
+test('visitorIdentity 9: crypto.getRandomValues unavailable or throws -> throws error without calling Math.random', () => {
+  resetInMemoryVisitorKey();
+  const cryptoDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'crypto');
+  const originalMathRandom = Math.random;
+  let mathRandomCalls = 0;
+
+  Math.random = () => {
+    mathRandomCalls += 1;
+    return originalMathRandom();
+  };
+
+  try {
+    Object.defineProperty(globalThis, 'crypto', {
+      configurable: true,
+      value: undefined,
+    });
+    assert.throws(
+      () =>
+        getOrCreateVisitorKey({
+          localStorage: createMemoryStorage(),
+          sessionStorage: createMemoryStorage(),
+        }),
+      /Secure cryptographic random generator is unavailable/
+    );
+
+    Object.defineProperty(globalThis, 'crypto', {
+      configurable: true,
+      value: {
+        getRandomValues() {
+          throw new Error('Entropy source unavailable');
+        },
+      },
+    });
+    assert.throws(
+      () =>
+        getOrCreateVisitorKey({
+          localStorage: createMemoryStorage(),
+          sessionStorage: createMemoryStorage(),
+        }),
+      /Entropy source unavailable/
+    );
+
+    assert.equal(mathRandomCalls, 0);
+  } finally {
+    Math.random = originalMathRandom;
+    if (cryptoDescriptor) {
+      Object.defineProperty(globalThis, 'crypto', cryptoDescriptor);
+    } else {
+      delete (globalThis as Record<string, unknown>).crypto;
+    }
+  }
 });
 
 test('resolve: rejects malformed token with 404 invalid_or_not_found', async () => {
