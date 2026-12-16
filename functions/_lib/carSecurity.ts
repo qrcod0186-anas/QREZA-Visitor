@@ -14,6 +14,7 @@ export interface CfPagesContext {
 }
 
 export const OPAQUE_TOKEN_REGEX = /^[A-Za-z0-9_-]{16,256}$/;
+export const VISITOR_KEY_REGEX = /^[A-Za-z0-9_-]{32,128}$/;
 export const MAX_API_BODY_BYTES = 16 * 1024;
 
 export const ALLOWED_ALERT_TYPES = new Set([

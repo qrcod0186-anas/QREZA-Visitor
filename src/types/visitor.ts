@@ -21,9 +21,20 @@ export type AlertSubmissionStatus =
   | 'submitting'
   | 'alert_success'
   | 'rate_limited'
+  | 'duplicate_cooldown'
   | 'security_failed'
   | 'blocked_visitor'
   | 'submit_error';
+
+export type SubmitCarAlertOutcomeStatus = Exclude<
+  AlertSubmissionStatus,
+  'idle' | 'confirming' | 'submitting'
+>;
+
+export interface SubmitCarAlertResult {
+  status: SubmitCarAlertOutcomeStatus;
+  retryAfterSeconds?: number;
+}
 
 export interface CarVehiclePublicSummary {
   label: string | null;

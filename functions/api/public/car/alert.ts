@@ -5,7 +5,7 @@ import {
   isPlainObject,
   OPAQUE_TOKEN_REGEX,
   parseBoundedJsonBody,
-  sha256Hex,
+  VISITOR_KEY_REGEX,
 } from '../../../_lib/carSecurity';
 
 function jsonResponse(
@@ -17,6 +17,52 @@ function jsonResponse(
     status,
     headers: {...headers, 'Content-Type': 'application/json'},
   });
+}
+
+function extractRetryAfterSeconds(body: unknown): number | undefined {
+  if (!isPlainObject(body)) {
+    return undefined;
+  }
+  const value = body.retry_after_seconds;
+  if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
+    return value;
+  }
+  return undefined;
+}
+
+function isSecurityFailurePayload(body: unknown): boolean {
+  if (!isPlainObject(body)) {
+    return false;
+  }
+  const status = typeof body.status === 'string' ? body.status : '';
+  const code = typeof body.code === 'string' ? body.code : '';
+  const error = typeof body.error === 'string' ? body.error : '';
+  return (
+    status === 'security_failed' ||
+    code === 'security_failed' ||
+    error === 'security_failed' ||
+    error === 'turnstile_failed'
+  );
+}
+
+function isConfirmedSuccessPayload(body: unknown): boolean {
+  if (!isPlainObject(body)) {
+    return false;
+  }
+  if (body.ok === false || body.success === false || typeof body.error === 'string') {
+    return false;
+  }
+  if (body.ok === true || body.success === true) {
+    return true;
+  }
+  if (
+    body.status === 'ok' ||
+    body.status === 'success' ||
+    body.status === 'alert_success'
+  ) {
+    return true;
+  }
+  return typeof body.alert_id === 'string' || typeof body.id === 'string';
 }
 
 export async function onRequestOptions(context: CfPagesContext): Promise<Response> {
@@ -50,6 +96,8 @@ export async function onRequestPost(context: CfPagesContext): Promise<Response> 
 
   const rawToken =
     typeof parsed.data.token === 'string' ? parsed.data.token.trim() : '';
+  const visitorKey =
+    typeof parsed.data.visitorKey === 'string' ? parsed.data.visitorKey.trim() : '';
   const alertType =
     typeof parsed.data.alertType === 'string' ? parsed.data.alertType.trim() : '';
   const details =
@@ -61,6 +109,10 @@ export async function onRequestPost(context: CfPagesContext): Promise<Response> 
 
   if (!OPAQUE_TOKEN_REGEX.test(rawToken)) {
     return jsonResponse({status: 'invalid_or_not_found'}, 404, headers);
+  }
+
+  if (!VISITOR_KEY_REGEX.test(visitorKey)) {
+    return jsonResponse({status: 'invalid_request'}, 400, headers);
   }
 
   if (!ALLOWED_ALERT_TYPES.has(alertType)) {
@@ -75,48 +127,19 @@ export async function onRequestPost(context: CfPagesContext): Promise<Response> 
     return jsonResponse({status: 'security_failed'}, 400, headers);
   }
 
-  const turnstileSecret = context.env.TURNSTILE_SECRET_KEY || '';
   const submitFunctionUrl =
     context.env.SUPABASE_SUBMIT_ALERT_FUNCTION_URL ||
     (context.env.SUPABASE_URL
       ? `${context.env.SUPABASE_URL.replace(/\/$/, '')}/functions/v1/submit-car-visitor-alert`
       : '');
 
-  if (!turnstileSecret || !submitFunctionUrl) {
+  if (!submitFunctionUrl) {
     return jsonResponse({status: 'server_unavailable'}, 503, headers);
   }
 
   try {
-    // Always verify Turnstile server-side with TURNSTILE_SECRET_KEY; never trust client flags.
-    const formData = new URLSearchParams();
-    formData.set('secret', turnstileSecret);
-    formData.set('response', turnstileToken);
-    const clientIp = context.request.headers.get('CF-Connecting-IP');
-    if (clientIp) {
-      formData.set('remoteip', clientIp);
-    }
-
-    const verifyRes = await fetch(
-      'https://challenges.cloudflare.com/turnstile/v0/siteverify',
-      {
-        method: 'POST',
-        headers: {'Content-Type': 'application/x-www-form-urlencoded'},
-        body: formData.toString(),
-      }
-    );
-
-    if (!verifyRes.ok) {
-      return jsonResponse({status: 'security_failed'}, 403, headers);
-    }
-
-    const verifyBody = (await verifyRes.json().catch(() => null)) as {
-      success?: boolean;
-    } | null;
-    if (!verifyBody || verifyBody.success !== true) {
-      return jsonResponse({status: 'security_failed'}, 403, headers);
-    }
-
-    const tokenHash = await sha256Hex(rawToken);
+    // Turnstile verification is performed solely in Supabase Edge Function;
+    // do not double-verify here and do not spoof an Origin header server-to-server.
     const upstreamHeaders: Record<string, string> = {
       'Content-Type': 'application/json',
     };
@@ -129,27 +152,48 @@ export async function onRequestPost(context: CfPagesContext): Promise<Response> 
       method: 'POST',
       headers: upstreamHeaders,
       body: JSON.stringify({
-        token_hash: tokenHash,
+        card_token: rawToken,
+        visitor_key: visitorKey,
         alert_type: alertType,
-        details: alertType === 'other' ? details : null,
+        custom_details: alertType === 'other' ? details : null,
+        turnstile_token: turnstileToken,
       }),
     });
 
+    const upstreamBody = await upstream.json().catch(() => null);
+    const retryAfterSeconds = extractRetryAfterSeconds(upstreamBody);
+
     if (upstream.status === 429) {
-      return jsonResponse({status: 'rate_limited'}, 429, headers);
+      const isDuplicateCooldown =
+        isPlainObject(upstreamBody) &&
+        (upstreamBody.status === 'duplicate_cooldown' ||
+          upstreamBody.code === 'duplicate_cooldown' ||
+          upstreamBody.error === 'duplicate_cooldown');
+
+      const responsePayload: Record<string, unknown> = {
+        status: isDuplicateCooldown ? 'duplicate_cooldown' : 'rate_limited',
+      };
+      if (retryAfterSeconds !== undefined) {
+        responsePayload.retry_after_seconds = retryAfterSeconds;
+      }
+      return jsonResponse(responsePayload, 429, headers);
     }
 
     if (upstream.status === 403) {
-      const upstreamBody = await upstream.json().catch(() => null);
-      const status =
-        isPlainObject(upstreamBody) && upstreamBody.status === 'security_failed'
-          ? 'security_failed'
-          : 'blocked_visitor';
+      const status = isSecurityFailurePayload(upstreamBody)
+        ? 'security_failed'
+        : 'blocked_visitor';
       return jsonResponse({status}, 403, headers);
     }
 
+    if (upstream.status === 400) {
+      if (isSecurityFailurePayload(upstreamBody)) {
+        return jsonResponse({status: 'security_failed'}, 400, headers);
+      }
+      return jsonResponse({status: 'invalid_request'}, 400, headers);
+    }
+
     if (upstream.status === 404) {
-      const upstreamBody = await upstream.json().catch(() => null);
       if (
         isPlainObject(upstreamBody) &&
         (upstreamBody.code === 'NOT_FOUND' ||
@@ -161,7 +205,7 @@ export async function onRequestPost(context: CfPagesContext): Promise<Response> 
       return jsonResponse({status: 'invalid_or_not_found'}, 404, headers);
     }
 
-    if (!upstream.ok) {
+    if (!upstream.ok || !isConfirmedSuccessPayload(upstreamBody)) {
       return jsonResponse({status: 'server_unavailable'}, 503, headers);
     }
 

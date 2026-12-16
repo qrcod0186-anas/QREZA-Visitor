@@ -9,8 +9,15 @@ import {
   onRequestOptions as resolveOptions,
   onRequestPost as resolvePost,
 } from '../functions/api/public/car/resolve';
+import {submitCarVisitorAlert} from '../src/lib/carServiceApi';
+import {
+  getOrCreateVisitorKey,
+  VISITOR_KEY_REGEX,
+  VISITOR_KEY_STORAGE_KEY,
+} from '../src/lib/visitorIdentity';
 
 const VALID_TOKEN = 'OpaqueToken_Test_1234567890';
+const VALID_VISITOR_KEY = 'VisitorKey_StrongRandomBytes_1234567890abcdef';
 const SAME_ORIGIN = 'https://visitor-app.example';
 
 function makePostRequest(
@@ -29,6 +36,82 @@ function makePostRequest(
     body: payload,
   });
 }
+
+function createMemoryStorage(): Storage {
+  const store = new Map<string, string>();
+  return {
+    get length() {
+      return store.size;
+    },
+    clear() {
+      store.clear();
+    },
+    getItem(key: string) {
+      return store.get(key) ?? null;
+    },
+    key(index: number) {
+      return Array.from(store.keys())[index] ?? null;
+    },
+    removeItem(key: string) {
+      store.delete(key);
+    },
+    setItem(key: string, value: string) {
+      store.set(key, String(value));
+    },
+  };
+}
+
+test('visitorIdentity: creates a >=32-byte key once and reuses it across calls and simulated page reloads', () => {
+  const localStorageMock = createMemoryStorage();
+  const sessionStorageMock = createMemoryStorage();
+
+  const firstKey = getOrCreateVisitorKey({
+    localStorage: localStorageMock,
+    sessionStorage: sessionStorageMock,
+  });
+
+  assert.match(firstKey, VISITOR_KEY_REGEX);
+  assert.equal(localStorageMock.getItem(VISITOR_KEY_STORAGE_KEY), firstKey);
+
+  // Subsequent call in same session reuses exact same key
+  const secondKey = getOrCreateVisitorKey({
+    localStorage: localStorageMock,
+    sessionStorage: sessionStorageMock,
+  });
+  assert.equal(secondKey, firstKey);
+
+  // Simulated reload with fresh sessionStorage still reads persisted localStorage key
+  const reloadedKey = getOrCreateVisitorKey({
+    localStorage: localStorageMock,
+    sessionStorage: createMemoryStorage(),
+  });
+  assert.equal(reloadedKey, firstKey);
+});
+
+test('visitorIdentity: falls back to sessionStorage when localStorage throws', () => {
+  const throwingLocalStorage = {
+    getItem() {
+      throw new Error('blocked');
+    },
+    setItem() {
+      throw new Error('blocked');
+    },
+  };
+  const sessionStorageMock = createMemoryStorage();
+
+  const key1 = getOrCreateVisitorKey({
+    localStorage: throwingLocalStorage,
+    sessionStorage: sessionStorageMock,
+  });
+  const key2 = getOrCreateVisitorKey({
+    localStorage: throwingLocalStorage,
+    sessionStorage: sessionStorageMock,
+  });
+
+  assert.match(key1, VISITOR_KEY_REGEX);
+  assert.equal(key2, key1);
+  assert.equal(sessionStorageMock.getItem(VISITOR_KEY_STORAGE_KEY), key1);
+});
 
 test('resolve: rejects malformed token with 404 invalid_or_not_found', async () => {
   const res = await resolvePost({
@@ -159,15 +242,40 @@ test('resolve: maps Supabase 404/403/500 responses safely', async () => {
   }
 });
 
-test('alert: validates alertType, other details, and missing Turnstile token', async () => {
+test('alert: rejects missing/invalid visitor_key, invalid alertType, invalid other details, and missing Turnstile token', async () => {
   const env: CfEnv = {
     SUPABASE_URL: 'https://example.supabase.co',
-    TURNSTILE_SECRET_KEY: 'secret-key',
   };
+
+  const missingVisitorKey = await alertPost({
+    request: makePostRequest('/api/public/car/alert', {
+      token: VALID_TOKEN,
+      visitorKey: '',
+      alertType: 'lights_on',
+      details: '',
+      turnstileToken: 'cf-token',
+    }),
+    env,
+  });
+  assert.equal(missingVisitorKey.status, 400);
+  assert.deepEqual(await missingVisitorKey.json(), {status: 'invalid_request'});
+
+  const shortVisitorKey = await alertPost({
+    request: makePostRequest('/api/public/car/alert', {
+      token: VALID_TOKEN,
+      visitorKey: 'too-short',
+      alertType: 'lights_on',
+      details: '',
+      turnstileToken: 'cf-token',
+    }),
+    env,
+  });
+  assert.equal(shortVisitorKey.status, 400);
 
   const badType = await alertPost({
     request: makePostRequest('/api/public/car/alert', {
       token: VALID_TOKEN,
+      visitorKey: VALID_VISITOR_KEY,
       alertType: 'invalid_enum',
       details: '',
       turnstileToken: 'cf-token',
@@ -179,6 +287,7 @@ test('alert: validates alertType, other details, and missing Turnstile token', a
   const emptyOther = await alertPost({
     request: makePostRequest('/api/public/car/alert', {
       token: VALID_TOKEN,
+      visitorKey: VALID_VISITOR_KEY,
       alertType: 'other',
       details: '   ',
       turnstileToken: 'cf-token',
@@ -191,6 +300,7 @@ test('alert: validates alertType, other details, and missing Turnstile token', a
   const tooLongOther = await alertPost({
     request: makePostRequest('/api/public/car/alert', {
       token: VALID_TOKEN,
+      visitorKey: VALID_VISITOR_KEY,
       alertType: 'other',
       details: 'a'.repeat(1001),
       turnstileToken: 'cf-token',
@@ -202,6 +312,7 @@ test('alert: validates alertType, other details, and missing Turnstile token', a
   const missingTurnstile = await alertPost({
     request: makePostRequest('/api/public/car/alert', {
       token: VALID_TOKEN,
+      visitorKey: VALID_VISITOR_KEY,
       alertType: 'lights_on',
       details: '',
       turnstileToken: '',
@@ -213,94 +324,211 @@ test('alert: validates alertType, other details, and missing Turnstile token', a
   assert.deepEqual(await missingTurnstile.json(), {status: 'security_failed'});
 });
 
-test('alert: rejects failed Turnstile server verification even when client claims turnstile_verified: true', async () => {
+test('alert: forwards exact 5 Supabase fields without double Turnstile verification and without spoofing Origin', async () => {
   const originalFetch = globalThis.fetch;
-  let calledUpstream = 0;
+  const originalConsoleLog = console.log;
+  const originalConsoleError = console.error;
+  const logCalls: string[] = [];
 
-  globalThis.fetch = (async (url: string | URL | Request) => {
+  console.log = (...args: unknown[]) => logCalls.push(args.map(String).join(' '));
+  console.error = (...args: unknown[]) => logCalls.push(args.map(String).join(' '));
+
+  let turnstileSiteVerifyCalls = 0;
+  let supabaseCalls = 0;
+  let capturedSupabaseBody: Record<string, unknown> | null = null;
+  let capturedSupabaseHeaders: Record<string, string> | null = null;
+
+  globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
     const target = String(url);
     if (target.includes('challenges.cloudflare.com/turnstile')) {
-      return new Response(JSON.stringify({success: false}), {status: 200});
+      turnstileSiteVerifyCalls += 1;
+      return new Response(JSON.stringify({success: true}), {status: 200});
     }
-    calledUpstream += 1;
-    return new Response(JSON.stringify({ok: true}), {status: 200});
+    supabaseCalls += 1;
+    capturedSupabaseBody = JSON.parse(String(init?.body || '{}')) as Record<string, unknown>;
+    capturedSupabaseHeaders = (init?.headers || {}) as Record<string, string>;
+    return new Response(JSON.stringify({status: 'ok'}), {status: 200});
   }) as typeof fetch;
 
   try {
     const env: CfEnv = {
       SUPABASE_URL: 'https://example.supabase.co',
-      TURNSTILE_SECRET_KEY: 'secret-key',
+      SUPABASE_ANON_KEY: 'anon-key',
+      TURNSTILE_SECRET_KEY: 'should-not-be-used-here',
     };
+
     const res = await alertPost({
       request: makePostRequest('/api/public/car/alert', {
         token: VALID_TOKEN,
-        alertType: 'blocking_road',
-        details: '',
-        turnstileToken: 'forged-token',
+        visitorKey: VALID_VISITOR_KEY,
+        alertType: 'other',
+        details: 'ملاحظة مهمة',
+        turnstileToken: 'browser-cf-token',
         turnstile_verified: true,
       }),
       env,
     });
 
-    assert.equal(res.status, 403);
-    assert.deepEqual(await res.json(), {status: 'security_failed'});
-    assert.equal(calledUpstream, 0);
+    assert.equal(res.status, 200);
+    assert.deepEqual(await res.json(), {status: 'alert_success'});
+    assert.equal(turnstileSiteVerifyCalls, 0);
+    assert.equal(supabaseCalls, 1);
+
+    const sent = capturedSupabaseBody as Record<string, unknown> | null;
+    if (!sent) {
+      assert.fail('Expected upstream body to be captured');
+    }
+
+    assert.deepEqual(Object.keys(sent).sort(), [
+      'alert_type',
+      'card_token',
+      'custom_details',
+      'turnstile_token',
+      'visitor_key',
+    ]);
+    assert.equal(sent.card_token, VALID_TOKEN);
+    assert.equal(sent.visitor_key, VALID_VISITOR_KEY);
+    assert.equal(sent.alert_type, 'other');
+    assert.equal(sent.custom_details, 'ملاحظة مهمة');
+    assert.equal(sent.turnstile_token, 'browser-cf-token');
+    assert.equal(sent.token_hash, undefined);
+    assert.equal(sent.details, undefined);
+    assert.equal(sent.turnstile_verified, undefined);
+
+    const headersSent = capturedSupabaseHeaders as Record<string, string> | null;
+    assert.equal(headersSent?.Origin, undefined);
+    assert.equal(headersSent?.origin, undefined);
+
+    const combinedLogs = logCalls.join('\n');
+    assert.equal(combinedLogs.includes(VALID_TOKEN), false);
+    assert.equal(combinedLogs.includes(VALID_VISITOR_KEY), false);
+  } finally {
+    globalThis.fetch = originalFetch;
+    console.log = originalConsoleLog;
+    console.error = originalConsoleError;
+  }
+});
+
+test('alert: maps rate_limited, duplicate_cooldown with retry_after_seconds, blocked_visitor, security_failed, and rejects unconfirmed 200 responses', async () => {
+  const originalFetch = globalThis.fetch;
+  let upstreamResponseFactory: () => Response = () =>
+    new Response(JSON.stringify({status: 'ok'}), {status: 200});
+
+  globalThis.fetch = (async () => upstreamResponseFactory()) as typeof fetch;
+
+  try {
+    const env: CfEnv = {
+      SUPABASE_URL: 'https://example.supabase.co',
+    };
+
+    const basePayload = {
+      token: VALID_TOKEN,
+      visitorKey: VALID_VISITOR_KEY,
+      alertType: 'doors_open',
+      details: '',
+      turnstileToken: 'valid-cf-token',
+    };
+
+    upstreamResponseFactory = () =>
+      new Response(
+        JSON.stringify({status: 'rate_limited', retry_after_seconds: 1200}),
+        {status: 429}
+      );
+    const rateRes = await alertPost({
+      request: makePostRequest('/api/public/car/alert', basePayload),
+      env,
+    });
+    assert.equal(rateRes.status, 429);
+    assert.deepEqual(await rateRes.json(), {
+      status: 'rate_limited',
+      retry_after_seconds: 1200,
+    });
+
+    upstreamResponseFactory = () =>
+      new Response(
+        JSON.stringify({status: 'duplicate_cooldown', retry_after_seconds: 1800}),
+        {status: 429}
+      );
+    const dupRes = await alertPost({
+      request: makePostRequest('/api/public/car/alert', basePayload),
+      env,
+    });
+    assert.equal(dupRes.status, 429);
+    assert.deepEqual(await dupRes.json(), {
+      status: 'duplicate_cooldown',
+      retry_after_seconds: 1800,
+    });
+
+    upstreamResponseFactory = () =>
+      new Response(JSON.stringify({status: 'blocked'}), {status: 403});
+    const blockedRes = await alertPost({
+      request: makePostRequest('/api/public/car/alert', basePayload),
+      env,
+    });
+    assert.equal(blockedRes.status, 403);
+    assert.deepEqual(await blockedRes.json(), {status: 'blocked_visitor'});
+
+    upstreamResponseFactory = () =>
+      new Response(JSON.stringify({status: 'security_failed'}), {status: 403});
+    const secRes = await alertPost({
+      request: makePostRequest('/api/public/car/alert', basePayload),
+      env,
+    });
+    assert.equal(secRes.status, 403);
+    assert.deepEqual(await secRes.json(), {status: 'security_failed'});
+
+    // Non-confirmed 200 payloads must NOT be treated as alert_success
+    upstreamResponseFactory = () =>
+      new Response(JSON.stringify({ok: false, error: 'insert_failed'}), {status: 200});
+    const fakeSuccessRes = await alertPost({
+      request: makePostRequest('/api/public/car/alert', basePayload),
+      env,
+    });
+    assert.equal(fakeSuccessRes.status, 503);
+    assert.deepEqual(await fakeSuccessRes.json(), {status: 'server_unavailable'});
+
+    upstreamResponseFactory = () => new Response('not-json', {status: 200});
+    const nonJsonRes = await alertPost({
+      request: makePostRequest('/api/public/car/alert', basePayload),
+      env,
+    });
+    assert.equal(nonJsonRes.status, 503);
+    assert.deepEqual(await nonJsonRes.json(), {status: 'server_unavailable'});
   } finally {
     globalThis.fetch = originalFetch;
   }
 });
 
-test('alert: verifies Turnstile on server then forwards to submit-car-visitor-alert and handles 200 & 429', async () => {
+test('client submitCarVisitorAlert: passes visitorKey and surfaces retryAfterSeconds and duplicate_cooldown without logging secrets', async () => {
   const originalFetch = globalThis.fetch;
-  let supabaseBody: Record<string, unknown> | null = null;
-  let upstreamStatus = 200;
+  let capturedClientBody: Record<string, unknown> | null = null;
 
-  globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
-    const target = String(url);
-    if (target.includes('challenges.cloudflare.com/turnstile')) {
-      return new Response(JSON.stringify({success: true}), {status: 200});
-    }
-    supabaseBody = JSON.parse(String(init?.body || '{}')) as Record<string, unknown>;
-    return new Response(JSON.stringify({status: 'ok'}), {status: upstreamStatus});
+  globalThis.fetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+    capturedClientBody = JSON.parse(String(init?.body || '{}')) as Record<string, unknown>;
+    return new Response(
+      JSON.stringify({status: 'duplicate_cooldown', retry_after_seconds: 900}),
+      {status: 429, headers: {'Content-Type': 'application/json'}}
+    );
   }) as typeof fetch;
 
   try {
-    const env: CfEnv = {
-      SUPABASE_URL: 'https://example.supabase.co',
-      TURNSTILE_SECRET_KEY: 'secret-key',
-    };
-
-    const okRes = await alertPost({
-      request: makePostRequest('/api/public/car/alert', {
-        token: VALID_TOKEN,
-        alertType: 'doors_open',
-        details: 'ignored',
-        turnstileToken: 'valid-cf-token',
-      }),
-      env,
+    const result = await submitCarVisitorAlert({
+      token: VALID_TOKEN,
+      visitorKey: VALID_VISITOR_KEY,
+      alertType: 'blocking_road',
+      details: 'ignored',
+      turnstileToken: 'cf-token-123',
     });
-    assert.equal(okRes.status, 200);
-    assert.deepEqual(await okRes.json(), {status: 'alert_success'});
-    const forwardedAlert = supabaseBody as Record<string, unknown> | null;
-    if (!forwardedAlert) {
-      assert.fail('Expected upstream alert body to be captured');
-    }
-    assert.equal(forwardedAlert.alert_type, 'doors_open');
-    assert.equal(forwardedAlert.details, null);
-    assert.equal(forwardedAlert.turnstile_verified, undefined);
 
-    upstreamStatus = 429;
-    const rateRes = await alertPost({
-      request: makePostRequest('/api/public/car/alert', {
-        token: VALID_TOKEN,
-        alertType: 'doors_open',
-        details: '',
-        turnstileToken: 'valid-cf-token',
-      }),
-      env,
+    assert.deepEqual(result, {
+      status: 'duplicate_cooldown',
+      retryAfterSeconds: 900,
     });
-    assert.equal(rateRes.status, 429);
-    assert.deepEqual(await rateRes.json(), {status: 'rate_limited'});
+    const sent = capturedClientBody as Record<string, unknown> | null;
+    assert.equal(sent?.token, VALID_TOKEN);
+    assert.equal(sent?.visitorKey, VALID_VISITOR_KEY);
+    assert.equal(sent?.details, '');
+    assert.equal(sent?.turnstileToken, 'cf-token-123');
   } finally {
     globalThis.fetch = originalFetch;
   }

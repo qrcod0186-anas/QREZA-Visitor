@@ -19,6 +19,7 @@ import {
 import {useCallback, useEffect, useId, useRef, useState} from 'react';
 import {TurnstileWidget} from '../../components/TurnstileWidget';
 import {resolveCarVisitorPage, submitCarVisitorAlert} from '../../lib/carServiceApi';
+import {getOrCreateVisitorKey} from '../../lib/visitorIdentity';
 import type {
   AlertSubmissionStatus,
   CarAlertType,
@@ -265,15 +266,17 @@ export function CarVisitorPage({token}: CarVisitorPageProps) {
     setSubmissionStatus('submitting');
 
     try {
+      const visitorKey = getOrCreateVisitorKey();
       const outcome = await submitCarVisitorAlert({
         token,
+        visitorKey,
         alertType: selectedAlert,
         details: selectedAlert === 'other' ? trimmedOtherDetails : '',
         turnstileToken,
       });
 
-      setSubmissionStatus(outcome);
-      if (outcome !== 'alert_success') {
+      setSubmissionStatus(outcome.status);
+      if (outcome.status !== 'alert_success') {
         setTurnstileToken(null);
         setTurnstileResetNonce((n) => n + 1);
       }
@@ -651,6 +654,18 @@ export function CarVisitorPage({token}: CarVisitorPageProps) {
                       <Clock className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
                       <span>
                         تم تجاوز الحد المسموح للإرسال حاليًا، يُرجى الانتظار قليلًا ثم المحاولة مجددًا.
+                      </span>
+                    </div>
+                  )}
+
+                  {submissionStatus === 'duplicate_cooldown' && (
+                    <div
+                      role="alert"
+                      className="mb-4 flex items-start gap-2 rounded-xl border border-[rgba(212,175,98,0.35)] bg-[rgba(212,175,98,0.1)] p-3 text-[0.82rem] text-[#E8CD8C]"
+                    >
+                      <Clock className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                      <span>
+                        تم إرسال تنبيه مماثل لهذه السيارة مؤخرًا، يُرجى الانتظار قبل إرسال التنبيه نفسه مرة أخرى.
                       </span>
                     </div>
                   )}

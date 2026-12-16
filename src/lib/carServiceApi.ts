@@ -1,7 +1,7 @@
 import type {
-  AlertSubmissionStatus,
   CarAlertType,
   CarVisitorPublicData,
+  SubmitCarAlertResult,
 } from '../types/visitor';
 
 export async function resolveCarVisitorPage(
@@ -58,17 +58,19 @@ export async function resolveCarVisitorPage(
 
 export async function submitCarVisitorAlert(params: {
   token: string;
+  visitorKey: string;
   alertType: CarAlertType;
   details: string;
   turnstileToken: string;
   signal?: AbortSignal;
-}): Promise<Exclude<AlertSubmissionStatus, 'idle' | 'confirming' | 'submitting'>> {
+}): Promise<SubmitCarAlertResult> {
   try {
     const response = await fetch('/api/public/car/alert', {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({
         token: params.token,
+        visitorKey: params.visitorKey,
         alertType: params.alertType,
         details: params.alertType === 'other' ? params.details.trim() : '',
         turnstileToken: params.turnstileToken,
@@ -78,25 +80,38 @@ export async function submitCarVisitorAlert(params: {
       signal: params.signal,
     });
 
-    const data = (await response.json().catch(() => null)) as {status?: string} | null;
+    const data = (await response.json().catch(() => null)) as {
+      status?: string;
+      retry_after_seconds?: unknown;
+    } | null;
+
+    const retryAfterSeconds =
+      typeof data?.retry_after_seconds === 'number' &&
+      Number.isFinite(data.retry_after_seconds) &&
+      data.retry_after_seconds > 0
+        ? data.retry_after_seconds
+        : undefined;
 
     if (response.ok && data?.status === 'alert_success') {
-      return 'alert_success';
+      return {status: 'alert_success'};
+    }
+    if (data?.status === 'duplicate_cooldown') {
+      return {status: 'duplicate_cooldown', retryAfterSeconds};
     }
     if (response.status === 429 || data?.status === 'rate_limited') {
-      return 'rate_limited';
+      return {status: 'rate_limited', retryAfterSeconds};
     }
     if (data?.status === 'security_failed') {
-      return 'security_failed';
+      return {status: 'security_failed'};
     }
     if (response.status === 403 || data?.status === 'blocked_visitor') {
-      return 'blocked_visitor';
+      return {status: 'blocked_visitor'};
     }
-    return 'submit_error';
+    return {status: 'submit_error', retryAfterSeconds};
   } catch (err) {
     if (err instanceof DOMException && err.name === 'AbortError') {
       throw err;
     }
-    return 'submit_error';
+    return {status: 'submit_error'};
   }
 }
