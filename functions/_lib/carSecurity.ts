@@ -237,3 +237,64 @@ export function sanitizePublicCarPayload(raw: Record<string, unknown>) {
     },
   };
 }
+
+const VALID_DEVICE_TYPES = new Set(['mobile', 'tablet', 'desktop', 'unknown']);
+
+function cleanDeviceField(raw: unknown, maxLength: number): string | null {
+  if (typeof raw !== 'string') {
+    return null;
+  }
+  const cleaned = raw
+    .replace(/[\u0000-\u001F\u007F]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned) {
+    return null;
+  }
+  return cleaned.slice(0, maxLength);
+}
+
+/**
+ * Strictly allowlists non-intrusive browser-permitted device metadata.
+ * Always drops raw IP, IMEI, serial numbers, visitor codes, and unknown keys.
+ */
+export function sanitizeDeviceMetadata(
+  raw: unknown
+): {
+  deviceType: 'mobile' | 'tablet' | 'desktop' | 'unknown';
+  vendor: string | null;
+  model: string | null;
+  osName: string | null;
+  osVersion: string | null;
+  browserName: string | null;
+  browserVersion: string | null;
+} | null {
+  if (!isPlainObject(raw)) {
+    return null;
+  }
+  const rawType = typeof raw.deviceType === 'string' ? raw.deviceType : 'unknown';
+  const deviceType = (
+    VALID_DEVICE_TYPES.has(rawType) ? rawType : 'unknown'
+  ) as 'mobile' | 'tablet' | 'desktop' | 'unknown';
+
+  const result = {
+    deviceType,
+    vendor: cleanDeviceField(raw.vendor, 64),
+    model: cleanDeviceField(raw.model, 64),
+    osName: cleanDeviceField(raw.osName, 40),
+    osVersion: cleanDeviceField(raw.osVersion, 40),
+    browserName: cleanDeviceField(raw.browserName, 40),
+    browserVersion: cleanDeviceField(raw.browserVersion, 40),
+  };
+
+  const hasAny =
+    result.deviceType !== 'unknown' ||
+    result.vendor !== null ||
+    result.model !== null ||
+    result.osName !== null ||
+    result.osVersion !== null ||
+    result.browserName !== null ||
+    result.browserVersion !== null;
+
+  return hasAny ? result : null;
+}

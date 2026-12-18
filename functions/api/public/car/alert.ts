@@ -10,6 +10,7 @@ import {
   hashQrCardTokenHex,
   isPlainObject,
   parseBoundedJsonBody,
+  sanitizeDeviceMetadata,
   SESSION_TOKEN_REGEX,
   sha256Hex,
   VISITOR_KEY_REGEX,
@@ -307,6 +308,7 @@ export async function onRequestPost(context: CfPagesContext): Promise<Response> 
       upstreamHeaders.Authorization = `Bearer ${context.env.SUPABASE_ANON_KEY}`;
     }
 
+    const sanitizedDeviceMetadata = sanitizeDeviceMetadata(parsed.data.deviceMetadata);
     const useCentral = usingTempSession && isCentralSupabaseSessionEnabled(context.env);
     const upstreamBodyPayload: Record<string, unknown> = useCentral
       ? {
@@ -315,6 +317,7 @@ export async function onRequestPost(context: CfPagesContext): Promise<Response> 
           alert_type: alertType,
           custom_details: alertType === 'other' ? details : null,
           turnstile_token: turnstileToken,
+          ...(sanitizedDeviceMetadata ? {device_metadata: sanitizedDeviceMetadata} : {}),
         }
       : {
           card_token: verifiedCardToken,
@@ -322,6 +325,7 @@ export async function onRequestPost(context: CfPagesContext): Promise<Response> 
           alert_type: alertType,
           custom_details: alertType === 'other' ? details : null,
           turnstile_token: turnstileToken,
+          ...(sanitizedDeviceMetadata ? {device_metadata: sanitizedDeviceMetadata} : {}),
         };
 
     const upstream = await fetch(submitFunctionUrl, {

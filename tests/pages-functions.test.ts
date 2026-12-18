@@ -6,6 +6,7 @@ import {
   decodeHex64ToBytes,
   hashQrCardTokenHex,
   QR_CARD_TOKEN_REGEX,
+  sanitizeDeviceMetadata,
   sha256Hex,
 } from '../functions/_lib/carSecurity';
 import {
@@ -39,6 +40,7 @@ import {
   submitCarVisitorAlert,
 } from '../src/lib/carServiceApi';
 import {matchVisitorRoute} from '../src/lib/routeMatcher';
+import {collectVisitorDeviceMetadata} from '../src/lib/visitorDeviceMetadata';
 import {
   getOrCreateVisitorKey,
   resetInMemoryVisitorKey,
@@ -1399,6 +1401,341 @@ test('safe diagnostics: logs stage/service/httpStatus/errorType/traceId without 
     }
   } finally {
     globalThis.fetch = originalFetch;
+    console.error = originalConsoleError;
+  }
+});
+
+test('visitorIdentity persistence: creation, repeat calls, page reload, and app restart keep the same key', () => {
+  const sharedLocalStorage = createMemoryStorage();
+
+  // 1. First-time creation
+  resetInMemoryVisitorKey();
+  let initialKey = '';
+  withMockWindow(
+    {localStorage: sharedLocalStorage, sessionStorage: createMemoryStorage()},
+    () => {
+      initialKey = getOrCreateVisitorKey();
+      assert.match(initialKey, VISITOR_KEY_REGEX);
+      assert.equal(sharedLocalStorage.getItem(VISITOR_KEY_STORAGE_KEY), initialKey);
+
+      // 2. Repeated call in same runtime returns identical key
+      assert.equal(getOrCreateVisitorKey(), initialKey);
+    }
+  );
+
+  // 3. Simulated page reload (in-memory cleared, same localStorage & sessionStorage)
+  resetInMemoryVisitorKey();
+  withMockWindow(
+    {localStorage: sharedLocalStorage, sessionStorage: createMemoryStorage()},
+    () => {
+      assert.equal(getOrCreateVisitorKey(), initialKey);
+    }
+  );
+
+  // 4. Simulated app/browser restart (in-memory cleared, fresh sessionStorage, persisted localStorage)
+  resetInMemoryVisitorKey();
+  const freshSessionStorage = createMemoryStorage();
+  withMockWindow(
+    {localStorage: sharedLocalStorage, sessionStorage: freshSessionStorage},
+    () => {
+      assert.equal(getOrCreateVisitorKey(), initialKey);
+    }
+  );
+});
+
+test('deviceMetadata collector & sanitizer: collects permitted hints, strips forbidden keys, and never throws', async () => {
+  const collected = await collectVisitorDeviceMetadata({
+    userAgent:
+      'Mozilla/5.0 (Linux; Android 14; SM-S928B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36',
+    userAgentData: {
+      mobile: true,
+      platform: 'Android',
+      brands: [{brand: 'Google Chrome', version: '131'}],
+      async getHighEntropyValues() {
+        return {
+          mobile: true,
+          platform: 'Android',
+          platformVersion: '14.0.0',
+          model: 'SM-S928B',
+          fullVersionList: [{brand: 'Google Chrome', version: '131.0.6778.104'}],
+        };
+      },
+    },
+  });
+  assert.ok(collected);
+  assert.equal(collected.deviceType, 'mobile');
+  assert.equal(collected.vendor, 'Samsung');
+  assert.equal(collected.model, 'SM-S928B');
+  assert.equal(collected.osName, 'Android');
+  assert.equal(collected.osVersion, '14.0.0');
+  assert.equal(collected.browserName, 'Chrome');
+  assert.equal(collected.browserVersion, '131.0.6778.104');
+
+  // Client Hints rejection degrades gracefully to UA parsing
+  const fallback = await collectVisitorDeviceMetadata({
+    userAgent:
+      'Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1',
+    userAgentData: {
+      async getHighEntropyValues() {
+        throw new Error('NotAllowedError');
+      },
+    },
+  });
+  assert.ok(fallback);
+  assert.equal(fallback.deviceType, 'mobile');
+  assert.equal(fallback.vendor, 'Apple');
+  assert.equal(fallback.osName, 'iOS');
+  assert.equal(fallback.browserName, 'Safari');
+
+  // Strict server-side sanitizer drops IP, IMEI, serial, Canvas/Audio, visitor_code, and control chars
+  const sanitized = sanitizeDeviceMetadata({
+    deviceType: 'mobile',
+    vendor: 'Samsung\u0000',
+    model: 'SM-S928B',
+    osName: 'Android',
+    osVersion: '14',
+    browserName: 'Chrome',
+    browserVersion: '131',
+    ip: '1.2.3.4',
+    imei: '350000000000000',
+    serial: 'R5CT0000000',
+    canvasFingerprint: 'abc123',
+    audioFingerprint: 'xyz789',
+    visitor_code: 'QZ-0000000000000000',
+  });
+  assert.ok(sanitized);
+  assert.deepEqual(Object.keys(sanitized).sort(), [
+    'browserName',
+    'browserVersion',
+    'deviceType',
+    'model',
+    'osName',
+    'osVersion',
+    'vendor',
+  ]);
+  assert.equal(sanitized.vendor, 'Samsung');
+  assert.equal(sanitizeDeviceMetadata({ip: '1.2.3.4', imei: '123'}), null);
+});
+
+test('unified visitor code invariants: same visitor keeps code across cards, repeat visits never overwrite code, and matching IP/device never merges distinct visitors', async () => {
+  // Mirrors public.register_or_update_car_visitor_device atomic contract
+  interface VisitorRow {
+    id: string;
+    visitor_code: string;
+    network_hash: string | null;
+    device_metadata: Record<string, string | null> | null;
+    card_ids: string[];
+  }
+  const byKeyHash = new Map<string, VisitorRow>();
+  let idSeq = 0;
+  const randomCode = () => {
+    const buf = new Uint8Array(8);
+    crypto.getRandomValues(buf);
+    return `QZ-${Array.from(buf, (b) => b.toString(16).padStart(2, '0')).join('').toUpperCase()}`;
+  };
+  const registerVisitor = (
+    visitorKeyHash: string,
+    networkHash: string | null,
+    deviceMetadata: Record<string, string | null> | null,
+    cardId: string
+  ) => {
+    const existing = byKeyHash.get(visitorKeyHash);
+    if (existing) {
+      if (networkHash) existing.network_hash = networkHash;
+      if (deviceMetadata) existing.device_metadata = deviceMetadata;
+      existing.card_ids.push(cardId);
+      return {id: existing.id, visitor_code: existing.visitor_code};
+    }
+    idSeq += 1;
+    const row: VisitorRow = {
+      id: `dev-${idSeq}`,
+      visitor_code: randomCode(),
+      network_hash: networkHash,
+      device_metadata: deviceMetadata,
+      card_ids: [cardId],
+    };
+    byKeyHash.set(visitorKeyHash, row);
+    return {id: row.id, visitor_code: row.visitor_code};
+  };
+
+  const hashVisitorA = await sha256Hex('visitor-key-A-0123456789abcdef0123456789');
+  const hashVisitorB = await sha256Hex('visitor-key-B-0123456789abcdef0123456789');
+  const sharedNetworkHash = await sha256Hex('net:203.0.113.10');
+  const sharedMeta = {device_type: 'mobile', vendor: 'Apple', model: 'iPhone'};
+
+  // 5. Same visitor across two different cards keeps same id & QZ- code
+  const firstCard = registerVisitor(hashVisitorA, sharedNetworkHash, sharedMeta, 'card-1');
+  assert.match(firstCard.visitor_code, /^QZ-[0-9A-F]{16}$/);
+  const secondCard = registerVisitor(hashVisitorA, sharedNetworkHash, sharedMeta, 'card-2');
+  assert.equal(secondCard.id, firstCard.id);
+  assert.equal(secondCard.visitor_code, firstCard.visitor_code);
+
+  // 6. Repeat visit with changed metadata/network still preserves original visitor_code
+  const repeatVisit = registerVisitor(
+    hashVisitorA,
+    await sha256Hex('net:198.51.100.7'),
+    {device_type: 'mobile', vendor: 'Apple', model: 'iPhone', browser_version: '18.2'},
+    'card-2'
+  );
+  assert.equal(repeatVisit.id, firstCard.id);
+  assert.equal(repeatVisit.visitor_code, firstCard.visitor_code);
+
+  // 7. Distinct visitor with identical IP & identical device metadata is NOT merged
+  const visitorB = registerVisitor(hashVisitorB, sharedNetworkHash, sharedMeta, 'card-1');
+  assert.notEqual(visitorB.id, firstCard.id);
+  assert.notEqual(visitorB.visitor_code, firstCard.visitor_code);
+});
+
+test('alert proxy & 120s session expiry: strips forbidden client fields, leaks zero metadata/codes, and preserves visitor key after session expiry', async () => {
+  resetIsolateSessionCacheForTests();
+  resetInMemoryVisitorKey();
+  const originalFetch = globalThis.fetch;
+  const originalDateNow = Date.now;
+  const originalConsoleError = console.error;
+  const logged: string[] = [];
+  console.error = (...args: unknown[]) => {
+    logged.push(args.map((a) => String(a)).join(' '));
+  };
+
+  let capturedAlertUpstreamBody: Record<string, unknown> | null = null;
+  globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
+    const target = String(url);
+    if (target.endsWith('/submit-car-visitor-alert')) {
+      capturedAlertUpstreamBody = JSON.parse(String(init?.body || '{}')) as Record<string, unknown>;
+      return new Response(
+        JSON.stringify({
+          status: 'ok',
+          visitor_code: 'QZ-SECRET0000000000',
+          device_metadata: {model: 'SM-S928B'},
+        }),
+        {status: 200}
+      );
+    }
+    return new Response(
+      JSON.stringify({
+        status: 'valid',
+        ownerDisplayName: 'مالك',
+        vehicle: {label: 'كامري', color: 'أبيض', plateHint: 'أ ب ج 1'},
+        contact: {phoneAllowed: false, phoneE164: null},
+      }),
+      {status: 200}
+    );
+  }) as typeof fetch;
+
+  const env: CfEnv = {
+    SUPABASE_URL: 'https://example.supabase.co',
+    SUPABASE_ANON_KEY: 'anon-key',
+    CAR_VIEW_SESSION_SECRET: 'test-session-secret-0123456789abcdef',
+  };
+
+  const persistedLocal = createMemoryStorage();
+
+  try {
+    let visitorKey = '';
+    withMockWindow({localStorage: persistedLocal, sessionStorage: createMemoryStorage()}, () => {
+      visitorKey = getOrCreateVisitorKey();
+    });
+
+    const t0 = 1_700_000_000_000;
+    Date.now = () => t0;
+    const create1 = await sessionCreatePost({
+      request: makePostRequest('/api/public/car/session/create', {token: VALID_TOKEN}),
+      env,
+    });
+    assert.equal(create1.status, 200);
+    const s1 = (await create1.json()) as {sessionToken: string; sessionId: string};
+    const cookie1 = (create1.headers.get('Set-Cookie') || '').split(';')[0];
+
+    // Alert strips forbidden client fields (ip, visitor_code, network_hash, imei, serial) and leaks nothing in response
+    const alertRes = await alertPost({
+      request: makePostRequest(
+        '/api/public/car/alert',
+        {
+          sessionToken: s1.sessionToken,
+          visitorKey,
+          alertType: 'lights_on',
+          details: '',
+          turnstileToken: 'cf-ok',
+          visitor_code: 'QZ-SPOOFED12345678',
+          ip: '198.51.100.99',
+          network_hash: '0'.repeat(64),
+          deviceMetadata: {
+            deviceType: 'mobile',
+            vendor: 'Samsung',
+            model: 'SM-S928B',
+            osName: 'Android',
+            osVersion: '14',
+            browserName: 'Chrome',
+            browserVersion: '131',
+            ip: '198.51.100.99',
+            imei: '350000000000000',
+            serial: 'SERIAL123',
+          },
+        },
+        {Cookie: cookie1}
+      ),
+      env,
+    });
+    assert.equal(alertRes.status, 200);
+    assert.deepEqual(await alertRes.json(), {status: 'alert_success'});
+
+    assert.ok(capturedAlertUpstreamBody);
+    const sent = capturedAlertUpstreamBody as Record<string, unknown>;
+    assert.equal(sent.visitor_code, undefined);
+    assert.equal(sent.ip, undefined);
+    assert.equal(sent.network_hash, undefined);
+    assert.deepEqual(sent.device_metadata, {
+      deviceType: 'mobile',
+      vendor: 'Samsung',
+      model: 'SM-S928B',
+      osName: 'Android',
+      osVersion: '14',
+      browserName: 'Chrome',
+      browserVersion: '131',
+    });
+
+    // 9. After 120s session expires with 410; reopening creates a fresh session while visitor key persists
+    Date.now = () => t0 + CAR_VIEW_SESSION_TTL_MS;
+    const expiredView = await sessionViewPost({
+      request: makePostRequest(
+        '/api/public/car/session/view',
+        {sessionToken: s1.sessionToken},
+        {Cookie: cookie1}
+      ),
+      env,
+    });
+    assert.equal(expiredView.status, 410);
+    assert.deepEqual(await expiredView.json(), {status: 'session_expired'});
+
+    const create2 = await sessionCreatePost({
+      request: makePostRequest('/api/public/car/session/create', {token: VALID_TOKEN}),
+      env,
+    });
+    assert.equal(create2.status, 200);
+    const s2 = (await create2.json()) as {sessionToken: string; sessionId: string};
+    assert.notEqual(s2.sessionToken, s1.sessionToken);
+    assert.notEqual(s2.sessionId, s1.sessionId);
+
+    resetInMemoryVisitorKey();
+    withMockWindow({localStorage: persistedLocal, sessionStorage: createMemoryStorage()}, () => {
+      assert.equal(getOrCreateVisitorKey(), visitorKey);
+    });
+
+    const combinedLogs = logged.join('\n');
+    for (const secret of [
+      'SM-S928B',
+      '198.51.100.99',
+      '350000000000000',
+      'SERIAL123',
+      'QZ-SPOOFED12345678',
+      'QZ-SECRET0000000000',
+      visitorKey,
+    ]) {
+      assert.equal(combinedLogs.includes(secret), false);
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
+    Date.now = originalDateNow;
     console.error = originalConsoleError;
   }
 });

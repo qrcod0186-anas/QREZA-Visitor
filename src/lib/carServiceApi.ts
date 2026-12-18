@@ -4,6 +4,7 @@ import type {
   CarVisitorPublicData,
   CreateCarSessionResult,
   SubmitCarAlertResult,
+  VisitorDeviceMetadata,
 } from '../types/visitor';
 
 function parseViewSession(raw: unknown): CarViewSessionInfo | null {
@@ -238,6 +239,7 @@ export async function submitCarVisitorAlert(params: {
   alertType: CarAlertType;
   details: string;
   turnstileToken: string;
+  deviceMetadata?: VisitorDeviceMetadata | null;
   signal?: AbortSignal;
 }): Promise<SubmitCarAlertResult> {
   const hasSessionToken = Boolean(params.sessionToken && params.sessionToken.trim());
@@ -249,6 +251,10 @@ export async function submitCarVisitorAlert(params: {
     return {status: 'session_expired'};
   }
 
+  const optionalDeviceMetadata = params.deviceMetadata
+    ? {deviceMetadata: params.deviceMetadata}
+    : {};
+
   const requestBody = hasSessionToken
     ? {
         sessionToken: params.sessionToken,
@@ -256,6 +262,7 @@ export async function submitCarVisitorAlert(params: {
         alertType: params.alertType,
         details: params.alertType === 'other' ? params.details.trim() : '',
         turnstileToken: params.turnstileToken,
+        ...optionalDeviceMetadata,
       }
     : {
         token: params.token,
@@ -264,6 +271,7 @@ export async function submitCarVisitorAlert(params: {
         alertType: params.alertType,
         details: params.alertType === 'other' ? params.details.trim() : '',
         turnstileToken: params.turnstileToken,
+        ...optionalDeviceMetadata,
       };
 
   try {

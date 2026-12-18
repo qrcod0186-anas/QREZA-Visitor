@@ -15,6 +15,38 @@ function isAlertIdDuplicateError(err:unknown):boolean{
  if(det.includes("Key (")&&!det.includes("Key (alert_id)="))return false;
  return true;
 }
+const VALID_DEVICE_TYPES=new Set(["mobile","tablet","desktop","unknown"]);
+const TRUSTED_IP_REGEX=/^[0-9a-fA-F:.]{3,64}$/;
+function cleanMetaField(raw:unknown,maxLen:number):string|null{
+ if(typeof raw!=="string")return null;
+ const cleaned=raw.replace(/[\u0000-\u001F\u007F]/g,"").replace(/\s+/g," ").trim();
+ return cleaned?cleaned.slice(0,maxLen):null;
+}
+function sanitizeDeviceMetadata(raw:unknown):Record<string,string|null>|null{
+ if(!raw||typeof raw!=="object"||Array.isArray(raw))return null;
+ const rec=raw as Record<string,unknown>;
+ const rawType=typeof rec.deviceType==="string"?rec.deviceType:"unknown";
+ const deviceType=VALID_DEVICE_TYPES.has(rawType)?rawType:"unknown";
+ const cleaned:Record<string,string|null>={
+  device_type:deviceType,
+  vendor:cleanMetaField(rec.vendor,64),
+  model:cleanMetaField(rec.model,64),
+  os_name:cleanMetaField(rec.osName,40),
+  os_version:cleanMetaField(rec.osVersion,40),
+  browser_name:cleanMetaField(rec.browserName,40),
+  browser_version:cleanMetaField(rec.browserVersion,40),
+ };
+ const hasAny=deviceType!=="unknown"||cleaned.vendor!==null||cleaned.model!==null||cleaned.os_name!==null||cleaned.os_version!==null||cleaned.browser_name!==null||cleaned.browser_version!==null;
+ if(!hasAny)return null;
+ cleaned.updated_at=new Date().toISOString();
+ return cleaned;
+}
+function getTrustedServerIp(req:Request):string|null{
+ const raw=req.headers.get("cf-connecting-ip");
+ if(!raw)return null;
+ const trimmed=raw.trim();
+ return TRUSTED_IP_REGEX.test(trimmed)?trimmed:null;
+}
 async function hmac(v:string,s:string){const k=await crypto.subtle.importKey("raw",new TextEncoder().encode(s),{name:"HMAC",hash:"SHA-256"},false,["sign"]);const b=await crypto.subtle.sign("HMAC",k,new TextEncoder().encode(v));return [...new Uint8Array(b)].map(x=>x.toString(16).padStart(2,"0")).join("");}
 async function verifyTurnstile(token:string,secret:string,ip:string|null){const b=new URLSearchParams({secret,response:token});if(ip)b.set("remoteip",ip);const r=await fetch("https://challenges.cloudflare.com/turnstile/v0/siteverify",{method:"POST",headers:{"Content-Type":"application/x-www-form-urlencoded"},body:b});if(!r.ok)return false;const x=await r.json();return x.success===true&&x.hostname==="qreza.pages.dev";}
 Deno.serve(async(req:Request)=>{
@@ -47,9 +79,14 @@ Deno.serve(async(req:Request)=>{
   if(!card||card.id!==session.card_id)return json({error:"card_unavailable"},404);
   const activationResult=await db.from("card_activations").select("user_id").eq("card_id",card.id).is("deactivated_at",null).maybeSingle();
   if(activationResult.error||!activationResult.data)return json({error:"card_owner_unavailable"},404);
-  if(!await verifyTurnstile(turnstile,ts,req.headers.get("cf-connecting-ip")))return json({error:"turnstile_verification_failed"},403);
+  const trustedIp=getTrustedServerIp(req);
+  if(!await verifyTurnstile(turnstile,ts,trustedIp))return json({error:"turnstile_verification_failed"},403);
   const visitorHash=await hmac(visitorKey,hs);
-  const {data:visitor,error:visitorErr}=await db.from("car_visitor_devices").upsert({visitor_key_hash:visitorHash,last_seen_at:new Date().toISOString(),updated_at:new Date().toISOString()},{onConflict:"visitor_key_hash"}).select("id,status").single();
+  const networkSecret=Deno.env.get("NETWORK_HMAC_SECRET")||hs;
+  const networkHash=trustedIp?await hmac("net:"+trustedIp,networkSecret):null;
+  const deviceMetadata=sanitizeDeviceMetadata(p.device_metadata);
+  const {data:visitorRows,error:visitorErr}=await db.rpc("register_or_update_car_visitor_device",{p_visitor_key_hash:visitorHash,p_network_hash:networkHash,p_device_metadata:deviceMetadata});
+  const visitor=Array.isArray(visitorRows)?visitorRows[0]:visitorRows;
   if(visitorErr||!visitor)return json({error:"visitor_registration_failed"},500);
   if(visitor.status!=="active")return json({error:"visitor_unavailable"},403);
   const {data:blockData,error:blockErr}=await db.rpc("check_car_visitor_block",{p_card_id:card.id,p_visitor_device_id:visitor.id});

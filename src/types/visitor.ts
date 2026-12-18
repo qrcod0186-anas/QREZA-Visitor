@@ -95,3 +95,15 @@ export type VisitorRouteMatch =
   | {kind: 'qr'; token: string}
   | {kind: 'view_session'; sessionToken: string}
   | {kind: 'not_found'};
+
+export type VisitorDeviceType = 'mobile' | 'tablet' | 'desktop' | 'unknown';
+
+export interface VisitorDeviceMetadata {
+  deviceType: VisitorDeviceType;
+  vendor: string | null;
+  model: string | null;
+  osName: string | null;
+  osVersion: string | null;
+  browserName: string | null;
+  browserVersion: string | null;
+}

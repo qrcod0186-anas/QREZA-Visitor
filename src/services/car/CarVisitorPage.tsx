@@ -23,6 +23,7 @@ import {
   resolveCarViewSession,
   submitCarVisitorAlert,
 } from '../../lib/carServiceApi';
+import {collectVisitorDeviceMetadata} from '../../lib/visitorDeviceMetadata';
 import {getOrCreateVisitorKey} from '../../lib/visitorIdentity';
 import type {
   AlertSubmissionStatus,
@@ -461,12 +462,17 @@ export function CarVisitorPage({sessionToken, onNavigateHome}: CarVisitorPagePro
 
     try {
       const visitorKey = getOrCreateVisitorKey();
+      const deviceMetadata = await collectVisitorDeviceMetadata();
+      if (controller.signal.aborted || isExpiredRef.current) {
+        return;
+      }
       const outcome = await submitCarVisitorAlert({
         sessionToken,
         visitorKey,
         alertType: selectedAlert,
         details: selectedAlert === 'other' ? trimmedOtherDetails : '',
         turnstileToken,
+        deviceMetadata,
         signal: controller.signal,
       });
 
