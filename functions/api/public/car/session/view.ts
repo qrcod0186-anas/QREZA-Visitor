@@ -8,6 +8,7 @@ import {
   sha256Hex,
 } from '../../../../_lib/carSecurity';
 import {
+  CAR_VIEW_SESSION_TTL_MS,
   getSupabaseSessionEndpointUrl,
   isCentralSupabaseSessionEnabled,
   isSessionHashRevokedInIsolate,
@@ -107,6 +108,9 @@ export async function onRequestPost(context: CfPagesContext): Promise<Response> 
         ) {
           return jsonResponse({status: 'server_unavailable'}, 503, headers);
         }
+        if (isPlainObject(upstreamBody) && upstreamBody.status === 'invalid_or_not_found') {
+          return jsonResponse({status: 'invalid_or_not_found'}, 404, headers);
+        }
         return jsonResponse({status: 'session_expired'}, 410, headers);
       }
 
@@ -134,28 +138,37 @@ export async function onRequestPost(context: CfPagesContext): Promise<Response> 
         return jsonResponse(sanitized, statusCode, headers);
       }
 
-      const nowMs = Date.now();
       const rawSession = isPlainObject(upstreamBody.viewSession)
         ? upstreamBody.viewSession
         : {};
       const issuedAt =
         typeof rawSession.issuedAt === 'number' && Number.isFinite(rawSession.issuedAt)
           ? rawSession.issuedAt
-          : nowMs;
-      const expiresAt =
+          : NaN;
+      const rawExpiresAt =
         typeof rawSession.expiresAt === 'number' && Number.isFinite(rawSession.expiresAt)
           ? rawSession.expiresAt
-          : 0;
+          : NaN;
       const serverNow =
         typeof rawSession.serverNow === 'number' && Number.isFinite(rawSession.serverNow)
           ? rawSession.serverNow
-          : nowMs;
+          : NaN;
       const sessionId =
-        typeof rawSession.sessionId === 'string' && rawSession.sessionId
-          ? rawSession.sessionId
+        typeof rawSession.sessionId === 'string' && rawSession.sessionId.trim().length > 0
+          ? rawSession.sessionId.trim()
           : '';
 
-      if (!sessionId || serverNow >= expiresAt) {
+      if (
+        !sessionId ||
+        !Number.isFinite(issuedAt) ||
+        !Number.isFinite(rawExpiresAt) ||
+        !Number.isFinite(serverNow)
+      ) {
+        return jsonResponse({status: 'server_unavailable'}, 503, headers);
+      }
+
+      const expiresAt = Math.min(rawExpiresAt, issuedAt + CAR_VIEW_SESSION_TTL_MS);
+      if (serverNow >= expiresAt) {
         markSessionHashRevoked(sessionTokenHash);
         return jsonResponse({status: 'session_expired'}, 410, headers);
       }

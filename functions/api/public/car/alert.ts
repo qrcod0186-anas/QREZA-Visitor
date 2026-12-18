@@ -10,7 +10,6 @@ import {
   VISITOR_KEY_REGEX,
 } from '../../../_lib/carSecurity';
 import {
-  getSupabaseSessionEndpointUrl,
   isCentralSupabaseSessionEnabled,
   isSessionHashRevokedInIsolate,
   markSessionHashRevoked,
@@ -209,36 +208,9 @@ export async function onRequestPost(context: CfPagesContext): Promise<Response> 
     let upstreamBodyPayload: Record<string, unknown>;
 
     if (useCentral) {
-      // Optional strict pre-check with get-car-view-session endpoint if configured separately,
-      // and pass session_token_hash to submit-car-visitor-alert for atomic DB verification.
-      const getSessionUrl = getSupabaseSessionEndpointUrl(context.env, 'get');
-      if (getSessionUrl) {
-        const preCheck = await fetch(getSessionUrl, {
-          method: 'POST',
-          headers: upstreamHeaders,
-          body: JSON.stringify({session_token_hash: sessionTokenHash}),
-        });
-        const preBody = await preCheck.json().catch(() => null);
-        if (
-          preCheck.status === 410 ||
-          preCheck.status === 404 ||
-          (isPlainObject(preBody) && preBody.status === 'session_expired')
-        ) {
-          markSessionHashRevoked(sessionTokenHash);
-          return jsonResponse({status: 'session_expired'}, 410, headers);
-        }
-        if (preCheck.status === 403) {
-          const status =
-            isPlainObject(preBody) && preBody.status === 'visitor_blocked'
-              ? 'blocked_visitor'
-              : 'inactive_or_suspended';
-          return jsonResponse({status}, 403, headers);
-        }
-        if (!preCheck.ok) {
-          return jsonResponse({status: 'server_unavailable'}, 503, headers);
-        }
-      }
-
+      // Pass ONLY session_token_hash to submit-car-visitor-alert; Supabase performs
+      // the authoritative DB session check & card lookup atomically without double-calling
+      // get-car-view-session or risking duplicate upstream quota hits.
       upstreamBodyPayload = {
         session_token_hash: sessionTokenHash,
         visitor_key: visitorKey,

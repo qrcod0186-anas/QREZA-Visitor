@@ -88,7 +88,6 @@ export async function onRequestPost(context: CfPagesContext): Promise<Response> 
         body: JSON.stringify({
           token_hash: cardTokenHash,
           session_token_hash: sessionTokenHash,
-          session_id: fallbackSessionId,
           ttl_seconds: CAR_VIEW_SESSION_TTL_SECONDS,
         }),
       });
@@ -139,23 +138,36 @@ export async function onRequestPost(context: CfPagesContext): Promise<Response> 
         );
       }
 
-      const nowMs = Date.now();
       const issuedAt =
         typeof upstreamBody.issuedAt === 'number' && Number.isFinite(upstreamBody.issuedAt)
           ? upstreamBody.issuedAt
-          : nowMs;
-      const expiresAt =
+          : NaN;
+      const rawExpiresAt =
         typeof upstreamBody.expiresAt === 'number' && Number.isFinite(upstreamBody.expiresAt)
           ? upstreamBody.expiresAt
-          : issuedAt + CAR_VIEW_SESSION_TTL_MS;
+          : NaN;
       const serverNow =
         typeof upstreamBody.serverNow === 'number' && Number.isFinite(upstreamBody.serverNow)
           ? upstreamBody.serverNow
-          : nowMs;
+          : NaN;
       const sessionId =
-        typeof upstreamBody.sessionId === 'string' && upstreamBody.sessionId
-          ? upstreamBody.sessionId
-          : fallbackSessionId;
+        typeof upstreamBody.sessionId === 'string' && upstreamBody.sessionId.trim().length > 0
+          ? upstreamBody.sessionId.trim()
+          : '';
+
+      if (
+        !sessionId ||
+        !Number.isFinite(issuedAt) ||
+        !Number.isFinite(rawExpiresAt) ||
+        !Number.isFinite(serverNow)
+      ) {
+        return jsonResponse({status: 'server_unavailable'}, 503, headers);
+      }
+
+      const expiresAt = Math.min(rawExpiresAt, issuedAt + CAR_VIEW_SESSION_TTL_MS);
+      if (serverNow >= expiresAt) {
+        return jsonResponse({status: 'server_unavailable'}, 503, headers);
+      }
 
       return jsonResponse(
         {

@@ -684,32 +684,171 @@ test('9 & 11: alert requires active sessionToken (rejects QR token alone and exp
   }
 });
 
-test('central mode alert: hashes sessionToken and sends session_token_hash to submit-car-visitor-alert', async () => {
+test('4 & 5: central mode shares /v/:sessionToken across devices and refresh continues until original expiresAt without extending or cancelling', async () => {
   resetIsolateSessionCacheForTests();
   const originalFetch = globalThis.fetch;
-  const sessionToken = 'RandomSessionToken_ForCentralMode_1234567890';
-  const expectedHash = await sha256Hex(sessionToken);
-  let capturedAlertBody: Record<string, unknown> | null = null;
+  const originalDateNow = Date.now;
+
+  const centralDb = new Map<
+    string,
+    {cardTokenHash: string; sessionId: string; issuedAt: number; expiresAt: number; revoked: boolean}
+  >();
+  let createCalls = 0;
+  let invalidateCalls = 0;
 
   globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
     const target = String(url);
+    const body = JSON.parse(String(init?.body || '{}')) as Record<string, unknown>;
+    const now = Date.now();
+
+    if (target.endsWith('/create-car-view-session')) {
+      createCalls += 1;
+      const sth = String(body.session_token_hash);
+      const th = String(body.token_hash);
+      const sid = `db-sid-${createCalls}`;
+      const record = {
+        cardTokenHash: th,
+        sessionId: sid,
+        issuedAt: now,
+        expiresAt: now + CAR_VIEW_SESSION_TTL_MS,
+        revoked: false,
+      };
+      centralDb.set(sth, record);
+      return new Response(
+        JSON.stringify({
+          status: 'session_created',
+          sessionId: sid,
+          issuedAt: record.issuedAt,
+          expiresAt: record.expiresAt,
+          serverNow: now,
+        }),
+        {status: 200}
+      );
+    }
+
     if (target.endsWith('/get-car-view-session')) {
+      const sth = String(body.session_token_hash);
+      const rec = centralDb.get(sth);
+      if (!rec || rec.revoked || now >= rec.expiresAt) {
+        return new Response(JSON.stringify({status: 'session_expired'}), {status: 410});
+      }
       return new Response(
         JSON.stringify({
           status: 'valid',
+          ownerDisplayName: 'أنس',
+          vehicle: {label: 'بورش كايين', color: 'فضي', plateHint: 'م ل ك 111'},
+          contact: {phoneAllowed: false, phoneE164: null},
           viewSession: {
-            sessionId: '11111111-1111-4111-8111-111111111111',
-            issuedAt: Date.now() - 10_000,
-            expiresAt: Date.now() + 110_000,
-            serverNow: Date.now(),
+            sessionId: rec.sessionId,
+            issuedAt: rec.issuedAt,
+            expiresAt: rec.expiresAt,
+            serverNow: now,
           },
         }),
         {status: 200}
       );
     }
+
+    if (target.endsWith('/invalidate-car-view-session')) {
+      invalidateCalls += 1;
+      return new Response(JSON.stringify({status: 'session_expired'}), {status: 200});
+    }
+
+    return new Response(JSON.stringify({status: 'not_found'}), {status: 404});
+  }) as typeof fetch;
+
+  const centralEnv: CfEnv = {
+    SUPABASE_URL: 'https://example.supabase.co',
+    SUPABASE_ANON_KEY: 'anon-key',
+    SUPABASE_CAR_SESSIONS_ENABLED: 'true',
+  };
+
+  try {
+    const t0 = 1_700_000_000_000;
+    Date.now = () => t0;
+
+    const createRes = await sessionCreatePost({
+      request: makePostRequest('/api/public/car/session/create', {token: VALID_TOKEN}),
+      env: centralEnv,
+    });
+    assert.equal(createRes.status, 200);
+    const created = (await createRes.json()) as {
+      sessionToken: string;
+      sessionId: string;
+      expiresAt: number;
+    };
+
+    // Device 2 (no cookies) opens shared /v/:sessionToken at t0 + 30s -> succeeds
+    Date.now = () => t0 + 30_000;
+    const device2FirstView = await sessionViewPost({
+      request: makePostRequest('/api/public/car/session/view', {
+        sessionToken: created.sessionToken,
+      }),
+      env: centralEnv,
+    });
+    assert.equal(device2FirstView.status, 200);
+    const dev2Json1 = (await device2FirstView.json()) as {
+      viewSession: {sessionId: string; expiresAt: number};
+    };
+    assert.equal(dev2Json1.viewSession.sessionId, created.sessionId);
+    assert.equal(dev2Json1.viewSession.expiresAt, created.expiresAt);
+
+    // Refresh on Device 2 at t0 + 90s -> keeps exact sessionId and original expiresAt
+    Date.now = () => t0 + 90_000;
+    const device2Refresh = await sessionViewPost({
+      request: makePostRequest('/api/public/car/session/view', {
+        sessionToken: created.sessionToken,
+      }),
+      env: centralEnv,
+    });
+    assert.equal(device2Refresh.status, 200);
+    const dev2Json2 = (await device2Refresh.json()) as {
+      viewSession: {sessionId: string; expiresAt: number};
+    };
+    assert.equal(dev2Json2.viewSession.sessionId, created.sessionId);
+    assert.equal(dev2Json2.viewSession.expiresAt, created.expiresAt);
+    assert.equal(createCalls, 1);
+    assert.equal(invalidateCalls, 0);
+
+    // Device 2 after 120s -> 410
+    Date.now = () => t0 + CAR_VIEW_SESSION_TTL_MS + 1;
+    const device2Expired = await sessionViewPost({
+      request: makePostRequest('/api/public/car/session/view', {
+        sessionToken: created.sessionToken,
+      }),
+      env: centralEnv,
+    });
+    assert.equal(device2Expired.status, 410);
+  } finally {
+    globalThis.fetch = originalFetch;
+    Date.now = originalDateNow;
+  }
+});
+
+test('10 & 11 (central mode): sends ONLY session_token_hash in one call to submit-car-visitor-alert and rejects expired session with 410', async () => {
+  resetIsolateSessionCacheForTests();
+  const originalFetch = globalThis.fetch;
+  const sessionToken = 'RandomSessionToken_ForCentralMode_1234567890';
+  const expectedHash = await sha256Hex(sessionToken);
+  const fetchTargets: string[] = [];
+  let capturedAlertBody: Record<string, unknown> | null = null;
+  let simulateExpiredInDb = false;
+
+  globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
+    const target = String(url);
+    fetchTargets.push(target);
     capturedAlertBody = JSON.parse(String(init?.body || '{}')) as Record<string, unknown>;
+    if (simulateExpiredInDb) {
+      return new Response(JSON.stringify({status: 'session_expired'}), {status: 410});
+    }
     return new Response(JSON.stringify({status: 'ok'}), {status: 200});
   }) as typeof fetch;
+
+  const centralEnv: CfEnv = {
+    SUPABASE_URL: 'https://example.supabase.co',
+    SUPABASE_ANON_KEY: 'anon-key',
+    SUPABASE_CAR_SESSIONS_ENABLED: 'true',
+  };
 
   try {
     const res = await alertPost({
@@ -720,21 +859,186 @@ test('central mode alert: hashes sessionToken and sends session_token_hash to su
         details: 'نافذة مفتوحة',
         turnstileToken: 'cf-tok',
       }),
-      env: {
-        SUPABASE_URL: 'https://example.supabase.co',
-        SUPABASE_ANON_KEY: 'anon-key',
-        SUPABASE_CAR_SESSIONS_ENABLED: 'true',
-      },
+      env: centralEnv,
     });
     assert.equal(res.status, 200);
     assert.deepEqual(await res.json(), {status: 'alert_success'});
+    // Exactly ONE upstream call directly to submit-car-visitor-alert (no duplicate pre-check call)
+    assert.equal(fetchTargets.length, 1);
+    assert.ok(fetchTargets[0].endsWith('/submit-car-visitor-alert'));
     const sent = capturedAlertBody as Record<string, unknown> | null;
     assert.equal(sent?.session_token_hash, expectedHash);
     assert.equal(sent?.sessionToken, undefined);
     assert.equal(sent?.card_token, undefined);
+    assert.equal(sent?.token, undefined);
+
+    // When Supabase rejects expired/revoked session centrally with 410 -> Cloudflare returns 410 and caches revocation
+    simulateExpiredInDb = true;
+    const expRes = await alertPost({
+      request: makePostRequest('/api/public/car/alert', {
+        sessionToken,
+        visitorKey: VALID_VISITOR_KEY,
+        alertType: 'lights_on',
+        details: '',
+        turnstileToken: 'cf-tok',
+      }),
+      env: centralEnv,
+    });
+    assert.equal(expRes.status, 410);
+    assert.deepEqual(await expRes.json(), {status: 'session_expired'});
   } finally {
     globalThis.fetch = originalFetch;
   }
+});
+
+test('15: fails closed with 503 when Supabase or central RPC fails across create, view, invalidate, and alert', async () => {
+  resetIsolateSessionCacheForTests();
+  const originalFetch = globalThis.fetch;
+
+  globalThis.fetch = (async () =>
+    new Response(JSON.stringify({status: 'server_unavailable', error: 'rpc_error'}), {
+      status: 503,
+    })) as typeof fetch;
+
+  const centralEnv: CfEnv = {
+    SUPABASE_URL: 'https://example.supabase.co',
+    SUPABASE_ANON_KEY: 'anon-key',
+    SUPABASE_CAR_SESSIONS_ENABLED: 'true',
+  };
+
+  try {
+    const createFail = await sessionCreatePost({
+      request: makePostRequest('/api/public/car/session/create', {token: VALID_TOKEN}),
+      env: centralEnv,
+    });
+    assert.equal(createFail.status, 503);
+    assert.deepEqual(await createFail.json(), {status: 'server_unavailable'});
+
+    const viewFail = await sessionViewPost({
+      request: makePostRequest('/api/public/car/session/view', {
+        sessionToken: 'ValidLengthSessionToken_ForFailureTest_1234',
+      }),
+      env: centralEnv,
+    });
+    assert.equal(viewFail.status, 503);
+    assert.deepEqual(await viewFail.json(), {status: 'server_unavailable'});
+
+    const invFail = await invalidatePost({
+      request: makePostRequest('/api/public/car/session-invalidate', {
+        sessionToken: 'ValidLengthSessionToken_ForFailureTest_1234',
+      }),
+      env: centralEnv,
+    });
+    assert.equal(invFail.status, 503);
+    assert.deepEqual(await invFail.json(), {status: 'server_unavailable'});
+
+    const alertFail = await alertPost({
+      request: makePostRequest('/api/public/car/alert', {
+        sessionToken: 'ValidLengthSessionToken_ForAlertFailure_1234',
+        visitorKey: VALID_VISITOR_KEY,
+        alertType: 'lights_on',
+        details: '',
+        turnstileToken: 'cf-tok',
+      }),
+      env: centralEnv,
+    });
+    assert.equal(alertFail.status, 503);
+    assert.deepEqual(await alertFail.json(), {status: 'server_unavailable'});
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('transitional secret isolation: public SUPABASE_ANON_KEY cannot decrypt/forge session cookies', async () => {
+  resetIsolateSessionCacheForTests();
+  const originalFetch = globalThis.fetch;
+
+  globalThis.fetch = (async () =>
+    new Response(
+      JSON.stringify({
+        status: 'valid',
+        ownerDisplayName: 'أنس',
+        vehicle: {label: 'كامري', color: 'أبيض', plateHint: '1234'},
+        contact: {phoneAllowed: false, phoneE164: null},
+      }),
+      {status: 200}
+    )) as typeof fetch;
+
+  try {
+    // Only SUPABASE_ANON_KEY present (no private CAR_VIEW_SESSION_SECRET / TURNSTILE_SECRET_KEY)
+    const envWithOnlyAnon: CfEnv = {
+      SUPABASE_URL: 'https://example.supabase.co',
+      SUPABASE_ANON_KEY: 'public-anon-key-only',
+    };
+    const createRes = await sessionCreatePost({
+      request: makePostRequest('/api/public/car/session/create', {token: VALID_TOKEN}),
+      env: envWithOnlyAnon,
+    });
+    assert.equal(createRes.status, 200);
+    const created = (await createRes.json()) as {sessionToken: string};
+    const cookiePair = (createRes.headers.get('Set-Cookie') || '').split(';')[0];
+
+    // Another worker/attacker holding ONLY SUPABASE_ANON_KEY + cookie cannot match ephemeral key
+    // while same isolate succeeds
+    const sameIsolateView = await sessionViewPost({
+      request: makePostRequest(
+        '/api/public/car/session/view',
+        {sessionToken: created.sessionToken},
+        {Cookie: cookiePair}
+      ),
+      env: envWithOnlyAnon,
+    });
+    assert.equal(sameIsolateView.status, 200);
+
+    // If a private secret IS configured, SUPABASE_ANON_KEY cannot tamper/match it
+    const mismatchView = await sessionViewPost({
+      request: makePostRequest(
+        '/api/public/car/session/view',
+        {sessionToken: created.sessionToken},
+        {Cookie: cookiePair}
+      ),
+      env: {
+        SUPABASE_URL: 'https://example.supabase.co',
+        SUPABASE_ANON_KEY: 'public-anon-key-only',
+        CAR_VIEW_SESSION_SECRET: 'separate-private-secret',
+      },
+    });
+    assert.equal(mismatchView.status, 410);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('13 & 14: Referrer-Policy, no-store headers, zero storage of sessionToken/carData, and no unload/refresh invalidation', async () => {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+
+  const indexHtml = fs.readFileSync(path.resolve(process.cwd(), 'index.html'), 'utf8');
+  assert.ok(indexHtml.includes('<meta name="referrer" content="no-referrer" />'));
+
+  const headersFile = fs.readFileSync(path.resolve(process.cwd(), 'public/_headers'), 'utf8');
+  assert.ok(headersFile.includes('Referrer-Policy: no-referrer'));
+  assert.ok(headersFile.includes('/v/*'));
+  assert.ok(headersFile.includes('Cache-Control: no-store, no-cache, must-revalidate, private'));
+
+  const carVisitorSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/services/car/CarVisitorPage.tsx'),
+    'utf8'
+  );
+  assert.equal(carVisitorSrc.includes('beforeunload'), false);
+  assert.equal(carVisitorSrc.includes('pagehide'), false);
+  assert.equal(carVisitorSrc.includes('localStorage'), false);
+  assert.equal(carVisitorSrc.includes('sessionStorage'), false);
+  assert.ok(carVisitorSrc.includes('setPublicData(null)'));
+
+  const carApiSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/lib/carServiceApi.ts'),
+    'utf8'
+  );
+  assert.equal(carApiSrc.includes('localStorage'), false);
+  assert.equal(carApiSrc.includes('sessionStorage'), false);
+  assert.ok(carApiSrc.includes("referrerPolicy: 'no-referrer'"));
+  assert.ok(carApiSrc.includes("cache: 'no-store'"));
 });
 
 test('client API: createCarViewSession, resolveCarViewSession, submitCarVisitorAlert, and invalidateCarViewSession work cleanly', async () => {

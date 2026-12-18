@@ -66,43 +66,45 @@ export async function onRequestPost(context: CfPagesContext): Promise<Response> 
 
     const sessionTokenHash = await sha256Hex(sessionToken);
     markSessionHashRevoked(sessionTokenHash);
-
-    if (isCentralSupabaseSessionEnabled(context.env)) {
-      const invalidateUrl = getSupabaseSessionEndpointUrl(context.env, 'invalidate');
-      if (invalidateUrl) {
-        const upstreamHeaders: Record<string, string> = {
-          'Content-Type': 'application/json',
-        };
-        if (context.env.SUPABASE_ANON_KEY) {
-          upstreamHeaders.apikey = context.env.SUPABASE_ANON_KEY;
-          upstreamHeaders.Authorization = `Bearer ${context.env.SUPABASE_ANON_KEY}`;
-        }
-        try {
-          await fetch(invalidateUrl, {
-            method: 'POST',
-            headers: upstreamHeaders,
-            body: JSON.stringify({session_token_hash: sessionTokenHash}),
-          });
-        } catch {
-          // Isolate revocation and revoked cookie still apply cleanly
-        }
-      }
-    }
-
     const revokedCookie = await buildRevokedTempSessionCookie(
       context.request,
       context.env,
       sessionTokenHash
     );
+    const responseHeaders = {
+      ...headers,
+      'Set-Cookie': revokedCookie,
+    };
 
-    return jsonResponse(
-      {status: 'session_expired'},
-      200,
-      {
-        ...headers,
-        'Set-Cookie': revokedCookie,
+    if (isCentralSupabaseSessionEnabled(context.env)) {
+      const invalidateUrl = getSupabaseSessionEndpointUrl(context.env, 'invalidate');
+      if (!invalidateUrl) {
+        return jsonResponse({status: 'server_unavailable'}, 503, responseHeaders);
       }
-    );
+
+      const upstreamHeaders: Record<string, string> = {
+        'Content-Type': 'application/json',
+      };
+      if (context.env.SUPABASE_ANON_KEY) {
+        upstreamHeaders.apikey = context.env.SUPABASE_ANON_KEY;
+        upstreamHeaders.Authorization = `Bearer ${context.env.SUPABASE_ANON_KEY}`;
+      }
+
+      try {
+        const upstream = await fetch(invalidateUrl, {
+          method: 'POST',
+          headers: upstreamHeaders,
+          body: JSON.stringify({session_token_hash: sessionTokenHash}),
+        });
+        if (!upstream.ok) {
+          return jsonResponse({status: 'server_unavailable'}, 503, responseHeaders);
+        }
+      } catch {
+        return jsonResponse({status: 'server_unavailable'}, 503, responseHeaders);
+      }
+    }
+
+    return jsonResponse({status: 'session_expired'}, 200, responseHeaders);
   }
 
   // Legacy path compatibility for /api/public/car/resolve invalidations

@@ -17,7 +17,8 @@ CREATE TABLE IF NOT EXISTS public.car_view_sessions (
   revoked_at timestamptz NULL,
   last_accessed_at timestamptz NULL,
   created_at timestamptz NOT NULL DEFAULT now(),
-  CONSTRAINT chk_car_view_sessions_expiry_after_issue CHECK (expires_at > issued_at)
+  CONSTRAINT chk_car_view_sessions_expiry_after_issue CHECK (expires_at > issued_at),
+  CONSTRAINT chk_car_view_sessions_expiry_max_120s CHECK (expires_at <= issued_at + interval '120 seconds')
 );
 
 CREATE INDEX IF NOT EXISTS idx_car_view_sessions_card_issued
@@ -135,6 +136,11 @@ BEGIN
       SET status = 'expired'
       WHERE id = v_row.id AND status = 'active';
     END IF;
+    RETURN QUERY SELECT false, 'session_expired'::text, v_row.session_id, NULL::text, v_row.issued_at, v_row.expires_at, v_row.revoked_at, v_now;
+    RETURN;
+  END IF;
+
+  IF v_row.status <> 'active' THEN
     RETURN QUERY SELECT false, 'session_expired'::text, v_row.session_id, NULL::text, v_row.issued_at, v_row.expires_at, v_row.revoked_at, v_now;
     RETURN;
   END IF;

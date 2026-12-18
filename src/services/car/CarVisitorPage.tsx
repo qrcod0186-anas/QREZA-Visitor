@@ -110,10 +110,20 @@ export function CarVisitorPage({sessionToken, onNavigateHome}: CarVisitorPagePro
   const isExpiredRef = useRef(false);
   const sessionActiveRef = useRef(false);
   const monotonicDeadlineRef = useRef<number | null>(null);
+  const wallDeadlineRef = useRef<number | null>(null);
   const resolveAbortRef = useRef<AbortController | null>(null);
   const alertAbortRef = useRef<AbortController | null>(null);
   const composerRef = useRef<HTMLDivElement | null>(null);
   const detailsFieldId = useId();
+
+  const getRemainingMs = useCallback((): number => {
+    const mono = monotonicDeadlineRef.current;
+    const wall = wallDeadlineRef.current;
+    if (mono === null || wall === null) {
+      return 0;
+    }
+    return Math.min(mono - performance.now(), wall - Date.now());
+  }, []);
 
   const expireSession = useCallback(
     (shouldInvalidateServer = true) => {
@@ -130,6 +140,7 @@ export function CarVisitorPage({sessionToken, onNavigateHome}: CarVisitorPagePro
       alertAbortRef.current = null;
 
       monotonicDeadlineRef.current = null;
+      wallDeadlineRef.current = null;
       isSubmittingRef.current = false;
 
       setPublicData(null);
@@ -156,6 +167,7 @@ export function CarVisitorPage({sessionToken, onNavigateHome}: CarVisitorPagePro
       isExpiredRef.current = false;
       sessionActiveRef.current = false;
       monotonicDeadlineRef.current = null;
+      wallDeadlineRef.current = null;
       isSubmittingRef.current = false;
 
       setPageStatus('loading');
@@ -179,11 +191,12 @@ export function CarVisitorPage({sessionToken, onNavigateHome}: CarVisitorPagePro
               Math.min(120_000, result.viewSession.expiresAt - result.viewSession.serverNow)
             );
             if (serverRemainingMs <= 0) {
-              expireSession(true);
+              expireSession(false);
               return;
             }
             sessionActiveRef.current = true;
             monotonicDeadlineRef.current = performance.now() + serverRemainingMs;
+            wallDeadlineRef.current = Date.now() + serverRemainingMs;
             setRemainingSeconds(Math.ceil(serverRemainingMs / 1000));
             setPublicData(result);
             setPageStatus('valid');
@@ -192,6 +205,7 @@ export function CarVisitorPage({sessionToken, onNavigateHome}: CarVisitorPagePro
           } else {
             sessionActiveRef.current = false;
             monotonicDeadlineRef.current = null;
+            wallDeadlineRef.current = null;
             setPublicData(null);
             setRemainingSeconds(null);
             setPageStatus(result.status);
@@ -204,6 +218,7 @@ export function CarVisitorPage({sessionToken, onNavigateHome}: CarVisitorPagePro
           if (activeRequestIdRef.current === requestId) {
             sessionActiveRef.current = false;
             monotonicDeadlineRef.current = null;
+            wallDeadlineRef.current = null;
             setPublicData(null);
             setRemainingSeconds(null);
             setPageStatus('server_unavailable');
@@ -232,12 +247,7 @@ export function CarVisitorPage({sessionToken, onNavigateHome}: CarVisitorPagePro
     }
 
     const syncDeadline = () => {
-      const deadline = monotonicDeadlineRef.current;
-      if (deadline === null) {
-        expireSession(true);
-        return;
-      }
-      const remainingMs = deadline - performance.now();
+      const remainingMs = getRemainingMs();
       if (remainingMs <= 0) {
         expireSession(true);
         return;
@@ -261,7 +271,7 @@ export function CarVisitorPage({sessionToken, onNavigateHome}: CarVisitorPagePro
       document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
       window.removeEventListener('focus', syncDeadline);
     };
-  }, [pageStatus, expireSession]);
+  }, [pageStatus, expireSession, getRemainingMs]);
 
   // Protect against Back-Forward Cache (bfcache) restoring stale vehicle data
   useEffect(() => {
@@ -269,16 +279,11 @@ export function CarVisitorPage({sessionToken, onNavigateHome}: CarVisitorPagePro
       if (!event.persisted) {
         return;
       }
-      const deadline = monotonicDeadlineRef.current;
-      if (
-        isExpiredRef.current ||
-        deadline === null ||
-        performance.now() >= deadline
-      ) {
+      setPublicData(null);
+      if (isExpiredRef.current || getRemainingMs() <= 0) {
         expireSession(true);
         return;
       }
-      setPublicData(null);
       setReloadNonce((n) => n + 1);
     };
 
@@ -286,15 +291,16 @@ export function CarVisitorPage({sessionToken, onNavigateHome}: CarVisitorPagePro
     return () => {
       window.removeEventListener('pageshow', handlePageShow);
     };
-  }, [expireSession]);
+  }, [expireSession, getRemainingMs]);
 
-  // Clear memory and abort pending requests on unmount
+  // Clear memory and abort pending requests on unmount (does NOT invalidate session so refresh preserves it)
   useEffect(() => {
     return () => {
       resolveAbortRef.current?.abort();
       alertAbortRef.current?.abort();
       sessionActiveRef.current = false;
       monotonicDeadlineRef.current = null;
+      wallDeadlineRef.current = null;
     };
   }, []);
 
@@ -418,12 +424,10 @@ export function CarVisitorPage({sessionToken, onNavigateHome}: CarVisitorPagePro
       return;
     }
 
-    const deadline = monotonicDeadlineRef.current;
     if (
       isExpiredRef.current ||
       !sessionActiveRef.current ||
-      deadline === null ||
-      performance.now() >= deadline
+      getRemainingMs() <= 0
     ) {
       expireSession(true);
       return;

@@ -108,8 +108,7 @@ export function generateSessionUuid(): string {
 async function deriveMasterSecretBytes(env: CfEnv, purpose: string): Promise<Uint8Array<ArrayBuffer>> {
   const configured =
     (env.CAR_VIEW_SESSION_SECRET || '').trim() ||
-    (env.TURNSTILE_SECRET_KEY || '').trim() ||
-    (env.SUPABASE_ANON_KEY || '').trim();
+    (env.TURNSTILE_SECRET_KEY || '').trim();
 
   if (configured) {
     const tagged = new TextEncoder().encode(`${purpose}:${configured}`);
