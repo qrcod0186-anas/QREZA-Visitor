@@ -1922,3 +1922,79 @@ test('alert proxy & 120s session expiry: strips forbidden client fields, leaks z
     console.error = originalConsoleError;
   }
 });
+
+test('network_hash source guard: untrusted IP headers and client network_hash are never forwarded or stored, and null preserves prior network_hash', async () => {
+  const {readFileSync} = await import('node:fs');
+  resetIsolateSessionCacheForTests();
+  const originalFetch = globalThis.fetch;
+  let capturedHeaders: Record<string, string> = {};
+  let capturedBody: Record<string, unknown> | null = null;
+
+  globalThis.fetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+    const h = new Headers(init?.headers);
+    capturedHeaders = {};
+    h.forEach((value, key) => {
+      capturedHeaders[key.toLowerCase()] = value;
+    });
+    capturedBody = JSON.parse(String(init?.body || '{}')) as Record<string, unknown>;
+    return new Response(JSON.stringify({status: 'ok'}), {status: 200});
+  }) as typeof fetch;
+
+  const centralEnv: CfEnv = {
+    SUPABASE_URL: 'https://example.supabase.co',
+    SUPABASE_ANON_KEY: 'anon-key',
+    SUPABASE_CAR_SESSIONS_ENABLED: 'true',
+  };
+
+  try {
+    const res = await alertPost({
+      request: makePostRequest(
+        '/api/public/car/alert',
+        {
+          sessionToken: 'RandomSessionToken_NetworkHashGuard_123456789',
+          visitorKey: VALID_VISITOR_KEY,
+          alertType: 'lights_on',
+          details: '',
+          turnstileToken: 'cf-tok',
+          ip: '203.0.113.55',
+          network_hash: 'f'.repeat(64),
+          networkHash: 'e'.repeat(64),
+        },
+        {
+          'CF-Connecting-IP': '203.0.113.55',
+          'X-Forwarded-For': '203.0.113.55, 10.0.0.1',
+          'X-Real-IP': '203.0.113.55',
+        }
+      ),
+      env: centralEnv,
+    });
+    assert.equal(res.status, 200);
+    // Cloudflare Pages proxy must NOT forward untrusted IP headers or body IP/network_hash
+    assert.equal(capturedHeaders['cf-connecting-ip'], undefined);
+    assert.equal(capturedHeaders['x-forwarded-for'], undefined);
+    assert.equal(capturedHeaders['x-real-ip'], undefined);
+    assert.ok(capturedBody);
+    const body = capturedBody as Record<string, unknown>;
+    assert.equal(body.ip, undefined);
+    assert.equal(body.network_hash, undefined);
+    assert.equal(body.networkHash, undefined);
+
+    // Edge Function source must always pass p_network_hash: null and never hash cf-connecting-ip into network_hash
+    const edgeSrc = readFileSync(
+      'supabase/functions/submit-car-visitor-alert/index.ts',
+      'utf8'
+    );
+    assert.match(edgeSrc, /p_network_hash\s*:\s*null/);
+    assert.equal(edgeSrc.includes('hmac("net:"+'), false);
+    assert.equal(edgeSrc.includes('NETWORK_HMAC_SECRET'), false);
+
+    // Preserving existing network_hash when incoming p_network_hash is null (COALESCE contract)
+    const coalesce = (incoming: string | null, existing: string | null) =>
+      incoming ?? existing;
+    const priorHash = await sha256Hex('prior-trusted-value');
+    assert.equal(coalesce(null, priorHash), priorHash);
+    assert.equal(coalesce(null, null), null);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});

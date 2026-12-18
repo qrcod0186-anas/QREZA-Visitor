@@ -82,10 +82,10 @@ Deno.serve(async(req:Request)=>{
   const trustedIp=getTrustedServerIp(req);
   if(!await verifyTurnstile(turnstile,ts,trustedIp))return json({error:"turnstile_verification_failed"},403);
   const visitorHash=await hmac(visitorKey,hs);
-  const networkSecret=Deno.env.get("NETWORK_HMAC_SECRET")||hs;
-  const networkHash=trustedIp?await hmac("net:"+trustedIp,networkSecret):null;
+  // Cloudflare Pages calls this function server-to-server without forwarding a verified
+  // visitor IP header; never compute network_hash from untrusted headers or client body.
   const deviceMetadata=sanitizeDeviceMetadata(p.device_metadata);
-  const {data:visitorRows,error:visitorErr}=await db.rpc("register_or_update_car_visitor_device",{p_visitor_key_hash:visitorHash,p_network_hash:networkHash,p_device_metadata:deviceMetadata});
+  const {data:visitorRows,error:visitorErr}=await db.rpc("register_or_update_car_visitor_device",{p_visitor_key_hash:visitorHash,p_network_hash:null,p_device_metadata:deviceMetadata});
   const visitor=Array.isArray(visitorRows)?visitorRows[0]:visitorRows;
   if(visitorErr||!visitor)return json({error:"visitor_registration_failed"},500);
   if(visitor.status!=="active")return json({error:"visitor_unavailable"},403);
