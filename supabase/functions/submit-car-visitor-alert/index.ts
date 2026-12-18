@@ -3,6 +3,18 @@ const H={"Access-Control-Allow-Origin":"https://qreza.pages.dev","Access-Control
 const HASH=/^[a-f0-9]{64}$/;
 const ALERTS:Record<string,string>={blocking_road:"السيارة تعيق الطريق",lights_on:"أنوار السيارة تعمل",doors_open:"أبواب السيارة مفتوحة",vehicle_damaged:"السيارة تعرضت للضرر",other:"تنبيه آخر بخصوص السيارة"};
 function json(body:unknown,status=200){return new Response(JSON.stringify(body),{status,headers:H});}
+const ALERT_ID_UNIQUE_INDEX="owner_notifications_alert_id_uidx";
+function isAlertIdDuplicateError(err:unknown):boolean{
+ if(!err||typeof err!=="object")return false;
+ const e=err as {code?:unknown;constraint?:unknown;message?:unknown;details?:unknown};
+ if(e.code!=="23505")return false;
+ const msg=typeof e.message==="string"?e.message:"";
+ const det=typeof e.details==="string"?e.details:"";
+ const matchesIndex=e.constraint===ALERT_ID_UNIQUE_INDEX||msg.includes(`"${ALERT_ID_UNIQUE_INDEX}"`);
+ if(!matchesIndex)return false;
+ if(det.includes("Key (")&&!det.includes("Key (alert_id)="))return false;
+ return true;
+}
 async function hmac(v:string,s:string){const k=await crypto.subtle.importKey("raw",new TextEncoder().encode(s),{name:"HMAC",hash:"SHA-256"},false,["sign"]);const b=await crypto.subtle.sign("HMAC",k,new TextEncoder().encode(v));return [...new Uint8Array(b)].map(x=>x.toString(16).padStart(2,"0")).join("");}
 async function verifyTurnstile(token:string,secret:string,ip:string|null){const b=new URLSearchParams({secret,response:token});if(ip)b.set("remoteip",ip);const r=await fetch("https://challenges.cloudflare.com/turnstile/v0/siteverify",{method:"POST",headers:{"Content-Type":"application/x-www-form-urlencoded"},body:b});if(!r.ok)return false;const x=await r.json();return x.success===true&&x.hostname==="qreza.pages.dev";}
 Deno.serve(async(req:Request)=>{
@@ -56,7 +68,7 @@ Deno.serve(async(req:Request)=>{
   const bodyText=alertType==="other"?details!:ALERTS[alertType];
   const {error:notifyErr}=await db.from("owner_notifications").insert({owner_user_id:activationResult.data.user_id,card_id:card.id,alert_id:alert.id,notification_type:"car_visitor_alert",title:"تنبيه جديد بخصوص سيارتك",body:bodyText});
   if(notifyErr){
-   if(notifyErr.code==="23505")return json({success:true,alert_id:alert.id},201);
+   if(isAlertIdDuplicateError(notifyErr))return json({success:true,alert_id:alert.id},201);
    return json({error:"alert_saved_notification_pending",alert_id:alert.id},202);
   }
   return json({success:true,alert_id:alert.id},201);

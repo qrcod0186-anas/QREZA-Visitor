@@ -1,14 +1,16 @@
 -- QREZA Car QR Open Notifications & Deduplication Migration
 -- Target Supabase Project (DEV): upelseojppxdafoahudi
--- Note: Already applied on DEV; stored here for repository documentation and source sync. Do NOT re-apply on DEV.
+-- Migration Name: qreza_car_qr_open_notifications_and_deduplication
+-- Note: Already applied on DEV; stored here for repository documentation and source sync only. Do NOT re-run on DEV.
 
--- 1 & 2. Add session_id to owner_notifications with FK to car_view_sessions(session_id) ON DELETE SET NULL
-ALTER TABLE public.owner_notifications
-  ADD COLUMN IF NOT EXISTS session_id uuid NULL;
-
+-- 1. Allow NULL on owner_notifications.alert_id and add session_id column
 ALTER TABLE public.owner_notifications
   ALTER COLUMN alert_id DROP NOT NULL;
 
+ALTER TABLE public.owner_notifications
+  ADD COLUMN IF NOT EXISTS session_id uuid NULL;
+
+-- 2. Foreign key linking owner_notifications.session_id to car_view_sessions(session_id) with ON DELETE SET NULL
 DO $$
 BEGIN
   IF NOT EXISTS (
@@ -29,43 +31,22 @@ BEGIN
 END;
 $$;
 
--- 3. Update notification_type CHECK constraint to allow car_visitor_alert and qr_view_opened
-DO $$
-DECLARE
-  v_constraint_name text;
-BEGIN
-  FOR v_constraint_name IN
-    SELECT c.conname
-    FROM pg_constraint c
-    JOIN pg_class t ON t.oid = c.conrelid
-    JOIN pg_namespace n ON n.oid = t.relnamespace
-    WHERE n.nspname = 'public'
-      AND t.relname = 'owner_notifications'
-      AND c.contype = 'c'
-      AND pg_get_constraintdef(c.oid) ILIKE '%notification_type%'
-  LOOP
-    EXECUTE format(
-      'ALTER TABLE public.owner_notifications DROP CONSTRAINT IF EXISTS %I',
-      v_constraint_name
-    );
-  END LOOP;
-END;
-$$;
+-- 3. Restrict notification_type strictly to car_visitor_alert and qr_view_opened
+ALTER TABLE public.owner_notifications
+  DROP CONSTRAINT IF EXISTS owner_notifications_notification_type_check;
 
 ALTER TABLE public.owner_notifications
   ADD CONSTRAINT owner_notifications_notification_type_check
   CHECK (notification_type IN ('car_visitor_alert', 'qr_view_opened'));
 
--- 4 & 5. Deduplication unique indexes on owner_notifications(alert_id) and owner_notifications(session_id)
-CREATE UNIQUE INDEX IF NOT EXISTS owner_notifications_alert_id_unique_idx
+-- 4 & 5. Deduplication unique indexes matching DEV actual index names
+CREATE UNIQUE INDEX IF NOT EXISTS owner_notifications_alert_id_uidx
   ON public.owner_notifications (alert_id);
 
-CREATE UNIQUE INDEX IF NOT EXISTS owner_notifications_session_id_unique_idx
+CREATE UNIQUE INDEX IF NOT EXISTS owner_notifications_session_id_uidx
   ON public.owner_notifications (session_id);
 
--- 6. Update public.create_car_view_session(text, text) for 120s sessions and atomic QR open notifications
-DROP FUNCTION IF EXISTS public.create_car_view_session(text, text, integer);
-
+-- 6. Update public.create_car_view_session(text, text) with SECURITY DEFINER, SET search_path TO '', 120s TTL, and atomic qr_view_opened notification
 CREATE OR REPLACE FUNCTION public.create_car_view_session(
   p_session_token_hash text,
   p_card_token_hash text
@@ -78,7 +59,7 @@ RETURNS TABLE (
 )
 LANGUAGE plpgsql
 SECURITY DEFINER
-SET search_path = public, pg_temp
+SET search_path TO ''
 AS $$
 DECLARE
   v_now timestamptz := now();
@@ -96,7 +77,6 @@ BEGIN
     RAISE EXCEPTION 'invalid_card_token_hash';
   END IF;
 
-  -- Verify active car QR card
   SELECT c.id
   INTO v_card_id
   FROM public.qr_cards c
@@ -110,7 +90,6 @@ BEGIN
     RAISE EXCEPTION 'card_unavailable';
   END IF;
 
-  -- Verify active card activation / owner
   SELECT ca.user_id
   INTO v_owner_user_id
   FROM public.card_activations ca
@@ -122,7 +101,6 @@ BEGIN
     RAISE EXCEPTION 'card_owner_unavailable';
   END IF;
 
-  -- Create independent 120-second temporary view session
   INSERT INTO public.car_view_sessions (
     session_token_hash,
     card_token_hash,
@@ -144,7 +122,7 @@ BEGIN
   RETURNING car_view_sessions.session_id
   INTO v_session_id;
 
-  -- Read QR scan notification preference (defaults to false if no record exists)
+  -- Default notify_on_qr_scan to false if no preference row exists
   SELECT COALESCE(p.notify_on_qr_scan, false)
   INTO v_notify_on_qr_scan
   FROM public.qr_card_notification_preferences p
