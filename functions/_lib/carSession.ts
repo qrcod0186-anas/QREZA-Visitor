@@ -1,6 +1,7 @@
 import {
   type CfEnv,
-  OPAQUE_TOKEN_REGEX,
+  isPlainObject,
+  QR_CARD_TOKEN_REGEX,
   SESSION_TOKEN_REGEX,
   sha256Hex,
 } from './carSecurity';
@@ -464,12 +465,61 @@ export async function verifyTransitionalTempSession(
     record.rev === true ||
     nowMs >= record.exp ||
     nowMs - record.iat > CAR_VIEW_SESSION_TTL_MS ||
-    !OPAQUE_TOKEN_REGEX.test(record.ct)
+    !QR_CARD_TOKEN_REGEX.test(record.ct)
   ) {
     return {ok: false, reason: 'expired'};
   }
 
   return {ok: true, record, sessionTokenHash};
+}
+
+function parseTimestampMs(value: unknown): number {
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    return value;
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (trimmed.length > 0) {
+      const parsed = Date.parse(trimmed);
+      if (Number.isFinite(parsed)) {
+        return parsed;
+      }
+    }
+  }
+  return NaN;
+}
+
+export function extractUpstreamSessionMetadata(raw: unknown): {
+  sessionId: string;
+  issuedAt: number;
+  expiresAt: number;
+  serverNow: number;
+} | null {
+  if (!isPlainObject(raw)) {
+    return null;
+  }
+  const rawId = raw.sessionId ?? raw.session_id;
+  const sessionId =
+    typeof rawId === 'string' && rawId.trim().length > 0 ? rawId.trim() : '';
+  const issuedAt = parseTimestampMs(raw.issuedAt ?? raw.issued_at);
+  const expiresAt = parseTimestampMs(raw.expiresAt ?? raw.expires_at);
+  const serverNow = parseTimestampMs(raw.serverNow ?? raw.server_now);
+
+  if (
+    !sessionId ||
+    !Number.isFinite(issuedAt) ||
+    !Number.isFinite(expiresAt) ||
+    !Number.isFinite(serverNow)
+  ) {
+    return null;
+  }
+
+  return {
+    sessionId,
+    issuedAt,
+    expiresAt: Math.min(expiresAt, issuedAt + CAR_VIEW_SESSION_TTL_MS),
+    serverNow,
+  };
 }
 
 export async function buildRevokedTempSessionCookie(

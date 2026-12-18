@@ -1,6 +1,13 @@
 import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
 import test from 'node:test';
-import {type CfEnv, sha256Hex} from '../functions/_lib/carSecurity';
+import {
+  type CfEnv,
+  decodeHex64ToBytes,
+  hashQrCardTokenHex,
+  QR_CARD_TOKEN_REGEX,
+  sha256Hex,
+} from '../functions/_lib/carSecurity';
 import {
   CAR_VIEW_SESSION_TTL_MS,
   resetIsolateSessionCacheForTests,
@@ -39,7 +46,8 @@ import {
   VISITOR_KEY_STORAGE_KEY,
 } from '../src/lib/visitorIdentity';
 
-const VALID_TOKEN = 'OpaqueToken_Test_1234567890';
+const VALID_TOKEN =
+  'a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90';
 const VALID_VISITOR_KEY = 'VisitorKey_StrongRandomBytes_1234567890abcdef';
 const SAME_ORIGIN = 'https://visitor-app.example';
 
@@ -167,7 +175,11 @@ test('1 & 2: session/create issues a distinct random temporary link /v/:sessionT
     );
     const sentBody = capturedBody as Record<string, unknown> | null;
     assert.ok(sentBody);
-    assert.equal(typeof sentBody.token_hash, 'string');
+    const expectedCardHash = createHash('sha256')
+      .update(Buffer.from(VALID_TOKEN, 'hex'))
+      .digest('hex');
+    assert.equal(sentBody.token_hash, expectedCardHash);
+    assert.notEqual(sentBody.token_hash, await sha256Hex(VALID_TOKEN));
     assert.equal(sentBody.token, undefined);
 
     const json1 = (await res1.json()) as Record<string, unknown>;
@@ -1147,4 +1159,246 @@ test('resolve: rejects malformed token cleanly', async () => {
   });
   assert.equal(res.status, 404);
   assert.deepEqual(await res.json(), {status: 'invalid_or_not_found'});
+});
+
+test('QR hash matches Supabase hex-decoded raw bytes SHA-256 while sha256Hex stays UTF-8 for session tokens', async () => {
+  const upperToken = VALID_TOKEN.toUpperCase();
+  const expectedSupabaseHash = createHash('sha256')
+    .update(Buffer.from(VALID_TOKEN, 'hex'))
+    .digest('hex');
+
+  const decoded = decodeHex64ToBytes(VALID_TOKEN);
+  assert.ok(decoded);
+  assert.equal(decoded.length, 32);
+
+  const hashLower = await hashQrCardTokenHex(VALID_TOKEN);
+  const hashUpper = await hashQrCardTokenHex(upperToken);
+  assert.equal(hashLower, expectedSupabaseHash);
+  assert.equal(hashUpper, expectedSupabaseHash);
+  assert.match(hashLower || '', /^[a-f0-9]{64}$/);
+
+  // Must differ from hashing UTF-8 text of the hex string directly
+  const textHash = await sha256Hex(VALID_TOKEN);
+  assert.notEqual(hashLower, textHash);
+
+  // sha256Hex remains UTF-8 SHA-256 for session tokens
+  const sessionTok = 'SessionToken_Utf8_Value_1234567890abcdef';
+  const expectedSessionHash = createHash('sha256')
+    .update(Buffer.from(sessionTok, 'utf8'))
+    .digest('hex');
+  assert.equal(await sha256Hex(sessionTok), expectedSessionHash);
+
+  // Invalid QR formats must return null
+  for (const invalid of [
+    '',
+    'OpaqueToken_Test_1234567890',
+    VALID_TOKEN.slice(0, 63),
+    `${VALID_TOKEN}0`,
+    'z'.repeat(64),
+  ]) {
+    assert.equal(QR_CARD_TOKEN_REGEX.test(invalid), false);
+    assert.equal(await hashQrCardTokenHex(invalid), null);
+  }
+});
+
+test('non-64-hex QR tokens are rejected with 404 before calling Supabase across create, resolve, and legacy invalidate', async () => {
+  const originalFetch = globalThis.fetch;
+  let fetchCalls = 0;
+  globalThis.fetch = (async () => {
+    fetchCalls += 1;
+    return new Response(JSON.stringify({status: 'valid'}), {status: 200});
+  }) as typeof fetch;
+
+  const env: CfEnv = {
+    SUPABASE_URL: 'https://example.supabase.co',
+    SUPABASE_ANON_KEY: 'anon-key',
+  };
+
+  try {
+    for (const invalidToken of [
+      'OpaqueToken_Test_1234567890',
+      'a'.repeat(63),
+      'a'.repeat(65),
+      'g'.repeat(64),
+    ]) {
+      const cRes = await sessionCreatePost({
+        request: makePostRequest('/api/public/car/session/create', {token: invalidToken}),
+        env,
+      });
+      assert.equal(cRes.status, 404);
+      assert.deepEqual(await cRes.json(), {status: 'invalid_or_not_found'});
+
+      const rRes = await resolvePost({
+        request: makePostRequest('/api/public/car/resolve', {token: invalidToken}),
+        env,
+      });
+      assert.equal(rRes.status, 404);
+
+      const iRes = await invalidatePost({
+        request: makePostRequest('/api/public/car/session-invalidate', {token: invalidToken}),
+        env,
+      });
+      assert.equal(iRes.status, 404);
+    }
+    assert.equal(fetchCalls, 0);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('central mode supports snake_case and ISO timestamp session metadata on create & view', async () => {
+  resetIsolateSessionCacheForTests();
+  const originalFetch = globalThis.fetch;
+  const originalDateNow = Date.now;
+  const issuedIso = '2026-12-18T00:00:00.000Z';
+  const expiresIso = '2026-12-18T00:02:00.000Z';
+  const serverIso = '2026-12-18T00:00:10.000Z';
+
+  globalThis.fetch = (async (url: string | URL | Request) => {
+    const target = String(url);
+    if (target.endsWith('/create-car-view-session')) {
+      return new Response(
+        JSON.stringify({
+          status: 'session_created',
+          session_id: 'uuid-snake-1',
+          issued_at: issuedIso,
+          expires_at: expiresIso,
+          server_now: issuedIso,
+        }),
+        {status: 200}
+      );
+    }
+    return new Response(
+      JSON.stringify({
+        status: 'valid',
+        ownerDisplayName: 'سارة',
+        vehicle: {label: 'مرسيدس', color: 'أسود', plateHint: 'ق ر ز 2026'},
+        contact: {phoneAllowed: false, phoneE164: null},
+        viewSession: {
+          session_id: 'uuid-snake-1',
+          issued_at: issuedIso,
+          expires_at: expiresIso,
+          server_now: serverIso,
+        },
+      }),
+      {status: 200}
+    );
+  }) as typeof fetch;
+
+  const centralEnv: CfEnv = {
+    SUPABASE_URL: 'https://example.supabase.co',
+    SUPABASE_ANON_KEY: 'anon-key',
+    SUPABASE_CAR_SESSIONS_ENABLED: 'true',
+  };
+
+  try {
+    const createRes = await sessionCreatePost({
+      request: makePostRequest('/api/public/car/session/create', {token: VALID_TOKEN}),
+      env: centralEnv,
+    });
+    assert.equal(createRes.status, 200);
+    const created = (await createRes.json()) as Record<string, unknown>;
+    assert.equal(created.sessionId, 'uuid-snake-1');
+    assert.equal(created.issuedAt, Date.parse(issuedIso));
+    assert.equal(created.expiresAt, Date.parse(expiresIso));
+
+    const viewRes = await sessionViewPost({
+      request: makePostRequest('/api/public/car/session/view', {
+        sessionToken: created.sessionToken,
+      }),
+      env: centralEnv,
+    });
+    assert.equal(viewRes.status, 200);
+    const viewed = (await viewRes.json()) as {
+      ownerDisplayName: string;
+      viewSession: {sessionId: string; issuedAt: number; expiresAt: number; serverNow: number};
+    };
+    assert.equal(viewed.ownerDisplayName, 'سارة');
+    assert.equal(viewed.viewSession.sessionId, 'uuid-snake-1');
+    assert.equal(viewed.viewSession.serverNow, Date.parse(serverIso));
+  } finally {
+    globalThis.fetch = originalFetch;
+    Date.now = originalDateNow;
+  }
+});
+
+test('safe diagnostics: logs stage/service/httpStatus/errorType/traceId without leaking tokens, hashes, or vehicle PII', async () => {
+  resetIsolateSessionCacheForTests();
+  const originalFetch = globalThis.fetch;
+  const originalConsoleError = console.error;
+  const loggedLines: string[] = [];
+
+  console.error = (...args: unknown[]) => {
+    loggedLines.push(args.map((a) => String(a)).join(' '));
+  };
+
+  globalThis.fetch = (async () =>
+    new Response(
+      JSON.stringify({
+        message: 'Unexpected upstream failure',
+        ownerDisplayName: 'بيانات خاصة سرية',
+        phoneE164: '+966512345678',
+      }),
+      {status: 500}
+    )) as typeof fetch;
+
+  const sessionTok = 'SensitiveSessionToken_DoNotLog_1234567890abcdef';
+  const expectedQrHash = await hashQrCardTokenHex(VALID_TOKEN);
+  const expectedSessionHash = await sha256Hex(sessionTok);
+
+  try {
+    const failCreate = await sessionCreatePost({
+      request: makePostRequest('/api/public/car/session/create', {token: VALID_TOKEN}),
+      env: {
+        SUPABASE_URL: 'https://example.supabase.co',
+        SUPABASE_ANON_KEY: 'anon-key',
+        SUPABASE_CAR_SESSIONS_ENABLED: 'true',
+      },
+    });
+    assert.equal(failCreate.status, 503);
+    const createTrace = failCreate.headers.get('X-Qreza-Trace-Id');
+    assert.ok(createTrace);
+    const createJson = await failCreate.json();
+    assert.deepEqual(createJson, {status: 'server_unavailable'});
+
+    const failView = await sessionViewPost({
+      request: makePostRequest('/api/public/car/session/view', {sessionToken: sessionTok}),
+      env: {
+        SUPABASE_URL: 'https://example.supabase.co',
+        SUPABASE_ANON_KEY: 'anon-key',
+        SUPABASE_CAR_SESSIONS_ENABLED: 'true',
+      },
+    });
+    assert.equal(failView.status, 503);
+    assert.ok(failView.headers.get('X-Qreza-Trace-Id'));
+
+    assert.equal(loggedLines.length, 2);
+    const parsed0 = JSON.parse(loggedLines[0]) as Record<string, unknown>;
+    assert.equal(parsed0.event, 'qreza_car_diagnostic');
+    assert.equal(parsed0.traceId, createTrace);
+    assert.equal(parsed0.stage, 'central_create_session');
+    assert.equal(parsed0.service, 'supabase_create_car_view_session');
+    assert.equal(parsed0.httpStatus, 500);
+    assert.equal(parsed0.errorType, 'upstream_http_error');
+
+    const parsed1 = JSON.parse(loggedLines[1]) as Record<string, unknown>;
+    assert.equal(parsed1.stage, 'central_get_view_session');
+    assert.equal(parsed1.service, 'supabase_get_car_view_session');
+
+    const combinedLogs = loggedLines.join('\n');
+    for (const secret of [
+      VALID_TOKEN,
+      expectedQrHash || '',
+      sessionTok,
+      expectedSessionHash,
+      'بيانات خاصة سرية',
+      '+966512345678',
+      'anon-key',
+    ]) {
+      assert.equal(combinedLogs.includes(secret), false);
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
+    console.error = originalConsoleError;
+  }
 });

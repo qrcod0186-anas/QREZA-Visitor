@@ -1,4 +1,9 @@
 import {
+  classifyUpstreamHttpError,
+  createDiagnosticTraceId,
+  logCarDiagnostic,
+} from '../../../../_lib/carDiagnostics';
+import {
   buildSecurityHeaders,
   type CfPagesContext,
   isPlainObject,
@@ -8,7 +13,7 @@ import {
   sha256Hex,
 } from '../../../../_lib/carSecurity';
 import {
-  CAR_VIEW_SESSION_TTL_MS,
+  extractUpstreamSessionMetadata,
   getSupabaseSessionEndpointUrl,
   isCentralSupabaseSessionEnabled,
   isSessionHashRevokedInIsolate,
@@ -19,11 +24,19 @@ import {
 function jsonResponse(
   payload: Record<string, unknown>,
   status: number,
-  headers: Record<string, string>
+  headers: Record<string, string>,
+  traceId?: string
 ): Response {
+  const responseHeaders: Record<string, string> = {
+    ...headers,
+    'Content-Type': 'application/json',
+  };
+  if (traceId && status >= 400) {
+    responseHeaders['X-Qreza-Trace-Id'] = traceId;
+  }
   return new Response(JSON.stringify(payload), {
     status,
-    headers: {...headers, 'Content-Type': 'application/json'},
+    headers: responseHeaders,
   });
 }
 
@@ -39,20 +52,47 @@ export async function onRequestOptions(context: CfPagesContext): Promise<Respons
 }
 
 export async function onRequestPost(context: CfPagesContext): Promise<Response> {
+  const traceId = createDiagnosticTraceId();
+  const endpoint = '/api/public/car/session/view' as const;
+
   const headers = buildSecurityHeaders(context.request, context.env);
   if (!headers) {
+    logCarDiagnostic({
+      traceId,
+      endpoint,
+      stage: 'security_headers',
+      service: 'cloudflare_pages',
+      httpStatus: 403,
+      errorType: 'forbidden_origin',
+    });
     return new Response(JSON.stringify({status: 'forbidden'}), {
       status: 403,
-      headers: {'Content-Type': 'application/json'},
+      headers: {'Content-Type': 'application/json', 'X-Qreza-Trace-Id': traceId},
     });
   }
 
   const parsed = await parseBoundedJsonBody(context.request);
   if (!parsed.ok) {
     if (parsed.reason === 'too_large') {
-      return jsonResponse({status: 'invalid_request'}, 413, headers);
+      logCarDiagnostic({
+        traceId,
+        endpoint,
+        stage: 'parse_request_body',
+        service: 'cloudflare_pages',
+        httpStatus: 413,
+        errorType: 'payload_too_large',
+      });
+      return jsonResponse({status: 'invalid_request'}, 413, headers, traceId);
     }
-    return jsonResponse({status: 'session_expired'}, 410, headers);
+    logCarDiagnostic({
+      traceId,
+      endpoint,
+      stage: 'parse_request_body',
+      service: 'cloudflare_pages',
+      httpStatus: 410,
+      errorType: 'invalid_json',
+    });
+    return jsonResponse({status: 'session_expired'}, 410, headers, traceId);
   }
 
   const sessionToken =
@@ -60,12 +100,29 @@ export async function onRequestPost(context: CfPagesContext): Promise<Response> 
       ? parsed.data.sessionToken.trim()
       : '';
   if (!SESSION_TOKEN_REGEX.test(sessionToken)) {
-    return jsonResponse({status: 'session_expired'}, 410, headers);
+    logCarDiagnostic({
+      traceId,
+      endpoint,
+      stage: 'validate_session_token',
+      service: 'cloudflare_pages',
+      httpStatus: 410,
+      errorType: 'invalid_session_token_format',
+    });
+    return jsonResponse({status: 'session_expired'}, 410, headers, traceId);
   }
 
+  // Session token hash uses UTF-8 text SHA-256 (sha256Hex), NOT QR hex-byte decoding
   const sessionTokenHash = await sha256Hex(sessionToken);
   if (isSessionHashRevokedInIsolate(sessionTokenHash)) {
-    return jsonResponse({status: 'session_expired'}, 410, headers);
+    logCarDiagnostic({
+      traceId,
+      endpoint,
+      stage: 'validate_session_token',
+      service: 'cloudflare_pages',
+      httpStatus: 410,
+      errorType: 'session_revoked_in_isolate',
+    });
+    return jsonResponse({status: 'session_expired'}, 410, headers, traceId);
   }
 
   const upstreamHeaders: Record<string, string> = {
@@ -79,7 +136,15 @@ export async function onRequestPost(context: CfPagesContext): Promise<Response> 
   if (isCentralSupabaseSessionEnabled(context.env)) {
     const getSessionUrl = getSupabaseSessionEndpointUrl(context.env, 'get');
     if (!getSessionUrl) {
-      return jsonResponse({status: 'server_unavailable'}, 503, headers);
+      logCarDiagnostic({
+        traceId,
+        endpoint,
+        stage: 'check_env_config',
+        service: 'supabase_get_car_view_session',
+        httpStatus: 503,
+        errorType: 'missing_upstream_url',
+      });
+      return jsonResponse({status: 'server_unavailable'}, 503, headers, traceId);
     }
 
     try {
@@ -96,7 +161,15 @@ export async function onRequestPost(context: CfPagesContext): Promise<Response> 
         (isPlainObject(upstreamBody) && upstreamBody.status === 'session_expired')
       ) {
         markSessionHashRevoked(sessionTokenHash);
-        return jsonResponse({status: 'session_expired'}, 410, headers);
+        logCarDiagnostic({
+          traceId,
+          endpoint,
+          stage: 'central_get_view_session',
+          service: 'supabase_get_car_view_session',
+          httpStatus: 410,
+          errorType: 'session_expired_or_missing_cookie',
+        });
+        return jsonResponse({status: 'session_expired'}, 410, headers, traceId);
       }
 
       if (upstream.status === 404) {
@@ -106,12 +179,36 @@ export async function onRequestPost(context: CfPagesContext): Promise<Response> 
             (typeof upstreamBody.message === 'string' &&
               upstreamBody.message.toLowerCase().includes('function was not found')))
         ) {
-          return jsonResponse({status: 'server_unavailable'}, 503, headers);
+          logCarDiagnostic({
+            traceId,
+            endpoint,
+            stage: 'central_get_view_session',
+            service: 'supabase_get_car_view_session',
+            httpStatus: 404,
+            errorType: 'upstream_function_not_found',
+          });
+          return jsonResponse({status: 'server_unavailable'}, 503, headers, traceId);
         }
         if (isPlainObject(upstreamBody) && upstreamBody.status === 'invalid_or_not_found') {
-          return jsonResponse({status: 'invalid_or_not_found'}, 404, headers);
+          logCarDiagnostic({
+            traceId,
+            endpoint,
+            stage: 'central_get_view_session',
+            service: 'supabase_get_car_view_session',
+            httpStatus: 404,
+            errorType: 'upstream_card_rejected',
+          });
+          return jsonResponse({status: 'invalid_or_not_found'}, 404, headers, traceId);
         }
-        return jsonResponse({status: 'session_expired'}, 410, headers);
+        logCarDiagnostic({
+          traceId,
+          endpoint,
+          stage: 'central_get_view_session',
+          service: 'supabase_get_car_view_session',
+          httpStatus: 410,
+          errorType: 'session_expired_or_missing_cookie',
+        });
+        return jsonResponse({status: 'session_expired'}, 410, headers, traceId);
       }
 
       if (upstream.status === 403) {
@@ -119,11 +216,29 @@ export async function onRequestPost(context: CfPagesContext): Promise<Response> 
           isPlainObject(upstreamBody) && upstreamBody.status === 'visitor_blocked'
             ? 'visitor_blocked'
             : 'inactive_or_suspended';
-        return jsonResponse({status}, 403, headers);
+        logCarDiagnostic({
+          traceId,
+          endpoint,
+          stage: 'central_get_view_session',
+          service: 'supabase_get_car_view_session',
+          httpStatus: 403,
+          errorType: 'upstream_card_rejected',
+        });
+        return jsonResponse({status}, 403, headers, traceId);
       }
 
       if (!upstream.ok || !isPlainObject(upstreamBody)) {
-        return jsonResponse({status: 'server_unavailable'}, 503, headers);
+        logCarDiagnostic({
+          traceId,
+          endpoint,
+          stage: 'central_get_view_session',
+          service: 'supabase_get_car_view_session',
+          httpStatus: upstream.status,
+          errorType: !upstream.ok
+            ? classifyUpstreamHttpError(upstream.status)
+            : 'malformed_upstream_payload',
+        });
+        return jsonResponse({status: 'server_unavailable'}, 503, headers, traceId);
       }
 
       const sanitized = sanitizePublicCarPayload(upstreamBody);
@@ -135,59 +250,61 @@ export async function onRequestPost(context: CfPagesContext): Promise<Response> 
                 sanitized.status === 'visitor_blocked'
               ? 403
               : 503;
-        return jsonResponse(sanitized, statusCode, headers);
+        logCarDiagnostic({
+          traceId,
+          endpoint,
+          stage: 'central_get_view_session',
+          service: 'supabase_get_car_view_session',
+          httpStatus: statusCode,
+          errorType: statusCode === 503 ? 'malformed_upstream_payload' : 'upstream_card_rejected',
+        });
+        return jsonResponse(sanitized, statusCode, headers, traceId);
       }
 
-      const rawSession = isPlainObject(upstreamBody.viewSession)
-        ? upstreamBody.viewSession
-        : {};
-      const issuedAt =
-        typeof rawSession.issuedAt === 'number' && Number.isFinite(rawSession.issuedAt)
-          ? rawSession.issuedAt
-          : NaN;
-      const rawExpiresAt =
-        typeof rawSession.expiresAt === 'number' && Number.isFinite(rawSession.expiresAt)
-          ? rawSession.expiresAt
-          : NaN;
-      const serverNow =
-        typeof rawSession.serverNow === 'number' && Number.isFinite(rawSession.serverNow)
-          ? rawSession.serverNow
-          : NaN;
-      const sessionId =
-        typeof rawSession.sessionId === 'string' && rawSession.sessionId.trim().length > 0
-          ? rawSession.sessionId.trim()
-          : '';
-
-      if (
-        !sessionId ||
-        !Number.isFinite(issuedAt) ||
-        !Number.isFinite(rawExpiresAt) ||
-        !Number.isFinite(serverNow)
-      ) {
-        return jsonResponse({status: 'server_unavailable'}, 503, headers);
+      const sessionMeta = extractUpstreamSessionMetadata(upstreamBody.viewSession);
+      if (!sessionMeta) {
+        logCarDiagnostic({
+          traceId,
+          endpoint,
+          stage: 'central_get_view_session',
+          service: 'supabase_get_car_view_session',
+          httpStatus: 503,
+          errorType: 'invalid_upstream_session_metadata',
+        });
+        return jsonResponse({status: 'server_unavailable'}, 503, headers, traceId);
       }
 
-      const expiresAt = Math.min(rawExpiresAt, issuedAt + CAR_VIEW_SESSION_TTL_MS);
-      if (serverNow >= expiresAt) {
+      if (sessionMeta.serverNow >= sessionMeta.expiresAt) {
         markSessionHashRevoked(sessionTokenHash);
-        return jsonResponse({status: 'session_expired'}, 410, headers);
+        logCarDiagnostic({
+          traceId,
+          endpoint,
+          stage: 'central_get_view_session',
+          service: 'supabase_get_car_view_session',
+          httpStatus: 410,
+          errorType: 'session_expired_or_missing_cookie',
+        });
+        return jsonResponse({status: 'session_expired'}, 410, headers, traceId);
       }
 
       return jsonResponse(
         {
           ...sanitized,
-          viewSession: {
-            sessionId,
-            issuedAt,
-            expiresAt,
-            serverNow,
-          },
+          viewSession: sessionMeta,
         },
         200,
         headers
       );
     } catch {
-      return jsonResponse({status: 'server_unavailable'}, 503, headers);
+      logCarDiagnostic({
+        traceId,
+        endpoint,
+        stage: 'central_get_view_session',
+        service: 'supabase_get_car_view_session',
+        httpStatus: 503,
+        errorType: 'upstream_network_error',
+      });
+      return jsonResponse({status: 'server_unavailable'}, 503, headers, traceId);
     }
   }
 
@@ -200,7 +317,15 @@ export async function onRequestPost(context: CfPagesContext): Promise<Response> 
     nowMs
   );
   if (!verified.ok) {
-    return jsonResponse({status: 'session_expired'}, 410, headers);
+    logCarDiagnostic({
+      traceId,
+      endpoint,
+      stage: 'transitional_verify_cookie',
+      service: 'cloudflare_pages',
+      httpStatus: 410,
+      errorType: 'session_expired_or_missing_cookie',
+    });
+    return jsonResponse({status: 'session_expired'}, 410, headers, traceId);
   }
 
   const resolveFunctionUrl =
@@ -210,7 +335,15 @@ export async function onRequestPost(context: CfPagesContext): Promise<Response> 
       : '');
 
   if (!resolveFunctionUrl) {
-    return jsonResponse({status: 'server_unavailable'}, 503, headers);
+    logCarDiagnostic({
+      traceId,
+      endpoint,
+      stage: 'check_env_config',
+      service: 'supabase_get_car_visitor_page',
+      httpStatus: 503,
+      errorType: 'missing_upstream_url',
+    });
+    return jsonResponse({status: 'server_unavailable'}, 503, headers, traceId);
   }
 
   try {
@@ -228,9 +361,25 @@ export async function onRequestPost(context: CfPagesContext): Promise<Response> 
           (typeof upstreamBody.message === 'string' &&
             upstreamBody.message.toLowerCase().includes('function was not found')))
       ) {
-        return jsonResponse({status: 'server_unavailable'}, 503, headers);
+        logCarDiagnostic({
+          traceId,
+          endpoint,
+          stage: 'transitional_get_car_page',
+          service: 'supabase_get_car_visitor_page',
+          httpStatus: 404,
+          errorType: 'upstream_function_not_found',
+        });
+        return jsonResponse({status: 'server_unavailable'}, 503, headers, traceId);
       }
-      return jsonResponse({status: 'invalid_or_not_found'}, 404, headers);
+      logCarDiagnostic({
+        traceId,
+        endpoint,
+        stage: 'transitional_get_car_page',
+        service: 'supabase_get_car_visitor_page',
+        httpStatus: 404,
+        errorType: 'upstream_card_rejected',
+      });
+      return jsonResponse({status: 'invalid_or_not_found'}, 404, headers, traceId);
     }
 
     if (upstream.status === 403) {
@@ -239,16 +388,40 @@ export async function onRequestPost(context: CfPagesContext): Promise<Response> 
         isPlainObject(upstreamBody) && upstreamBody.status === 'visitor_blocked'
           ? 'visitor_blocked'
           : 'inactive_or_suspended';
-      return jsonResponse({status}, 403, headers);
+      logCarDiagnostic({
+        traceId,
+        endpoint,
+        stage: 'transitional_get_car_page',
+        service: 'supabase_get_car_visitor_page',
+        httpStatus: 403,
+        errorType: 'upstream_card_rejected',
+      });
+      return jsonResponse({status}, 403, headers, traceId);
     }
 
     if (!upstream.ok) {
-      return jsonResponse({status: 'server_unavailable'}, 503, headers);
+      logCarDiagnostic({
+        traceId,
+        endpoint,
+        stage: 'transitional_get_car_page',
+        service: 'supabase_get_car_visitor_page',
+        httpStatus: upstream.status,
+        errorType: classifyUpstreamHttpError(upstream.status),
+      });
+      return jsonResponse({status: 'server_unavailable'}, 503, headers, traceId);
     }
 
     const payload = await upstream.json().catch(() => null);
     if (!isPlainObject(payload)) {
-      return jsonResponse({status: 'server_unavailable'}, 503, headers);
+      logCarDiagnostic({
+        traceId,
+        endpoint,
+        stage: 'transitional_get_car_page',
+        service: 'supabase_get_car_visitor_page',
+        httpStatus: 503,
+        errorType: 'malformed_upstream_payload',
+      });
+      return jsonResponse({status: 'server_unavailable'}, 503, headers, traceId);
     }
 
     const sanitized = sanitizePublicCarPayload(payload);
@@ -260,7 +433,15 @@ export async function onRequestPost(context: CfPagesContext): Promise<Response> 
               sanitized.status === 'visitor_blocked'
             ? 403
             : 503;
-      return jsonResponse(sanitized, statusCode, headers);
+      logCarDiagnostic({
+        traceId,
+        endpoint,
+        stage: 'transitional_get_car_page',
+        service: 'supabase_get_car_visitor_page',
+        httpStatus: statusCode,
+        errorType: statusCode === 503 ? 'malformed_upstream_payload' : 'upstream_card_rejected',
+      });
+      return jsonResponse(sanitized, statusCode, headers, traceId);
     }
 
     return jsonResponse(
@@ -277,6 +458,14 @@ export async function onRequestPost(context: CfPagesContext): Promise<Response> 
       headers
     );
   } catch {
-    return jsonResponse({status: 'server_unavailable'}, 503, headers);
+    logCarDiagnostic({
+      traceId,
+      endpoint,
+      stage: 'transitional_get_car_page',
+      service: 'supabase_get_car_visitor_page',
+      httpStatus: 503,
+      errorType: 'upstream_network_error',
+    });
+    return jsonResponse({status: 'server_unavailable'}, 503, headers, traceId);
   }
 }

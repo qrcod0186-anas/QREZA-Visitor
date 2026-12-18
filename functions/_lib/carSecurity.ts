@@ -18,6 +18,7 @@ export interface CfPagesContext {
   env: CfEnv;
 }
 
+export const QR_CARD_TOKEN_REGEX = /^[a-fA-F0-9]{64}$/;
 export const OPAQUE_TOKEN_REGEX = /^[A-Za-z0-9_-]{16,256}$/;
 export const SESSION_TOKEN_REGEX = /^[A-Za-z0-9_-]{32,128}$/;
 export const VISITOR_KEY_REGEX = /^[A-Za-z0-9_-]{32,128}$/;
@@ -133,6 +134,40 @@ export async function parseBoundedJsonBody(
 export async function sha256Hex(rawToken: string): Promise<string> {
   const data = new TextEncoder().encode(rawToken);
   const hashBuffer = await crypto.subtle.digest('SHA-256', data);
+  const hashArray = Array.from(new Uint8Array(hashBuffer));
+  return hashArray.map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+export function decodeHex64ToBytes(rawHex: string): Uint8Array<ArrayBuffer> | null {
+  if (typeof rawHex !== 'string') {
+    return null;
+  }
+  const trimmed = rawHex.trim();
+  if (!QR_CARD_TOKEN_REGEX.test(trimmed)) {
+    return null;
+  }
+  const bytes = new Uint8Array(new ArrayBuffer(32));
+  for (let i = 0; i < 32; i += 1) {
+    const byteVal = Number.parseInt(trimmed.slice(i * 2, i * 2 + 2), 16);
+    if (!Number.isFinite(byteVal) || byteVal < 0 || byteVal > 255) {
+      return null;
+    }
+    bytes[i] = byteVal;
+  }
+  return bytes;
+}
+
+/**
+ * Computes the printed QR card hash matching Supabase card issuance:
+ * validates 64 hex chars -> decodes hex to 32 raw bytes -> SHA-256 -> 64 lowercase hex chars.
+ * Never use this for session tokens (session tokens use sha256Hex on UTF-8 text).
+ */
+export async function hashQrCardTokenHex(rawQrToken: string): Promise<string | null> {
+  const rawBytes = decodeHex64ToBytes(rawQrToken);
+  if (!rawBytes) {
+    return null;
+  }
+  const hashBuffer = await crypto.subtle.digest('SHA-256', rawBytes);
   const hashArray = Array.from(new Uint8Array(hashBuffer));
   return hashArray.map((b) => b.toString(16).padStart(2, '0')).join('');
 }
