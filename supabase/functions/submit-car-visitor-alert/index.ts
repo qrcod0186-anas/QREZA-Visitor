@@ -49,9 +49,16 @@ Deno.serve(async(req:Request)=>{
   if(rate?.status!=="accepted")return json({error:rate?.status==="rate_limited"?"rate_limited":rate?.status==="blocked"?"visitor_blocked":"card_unavailable",retry_after_seconds:rate?.retry_after_seconds??null},rate?.status==="rate_limited"?429:403);
   const {data:alert,error:alertErr}=await db.from("qr_card_visitor_alerts").insert({card_id:card.id,visitor_device_id:visitor.id,alert_type:alertType,custom_details:alertType==="other"?details:null}).select("id").single();
   if(alertErr||!alert)return json({error:"alert_save_failed"},500);
+  const {data:preferences,error:preferencesErr}=await db.from("qr_card_notification_preferences").select("notify_on_visitor_alert").eq("card_id",card.id).eq("owner_user_id",activationResult.data.user_id).maybeSingle();
+  if(preferencesErr)return json({error:"alert_saved_notification_pending",alert_id:alert.id},202);
+  const shouldNotify=preferences?.notify_on_visitor_alert??true;
+  if(!shouldNotify)return json({success:true,alert_id:alert.id},201);
   const bodyText=alertType==="other"?details!:ALERTS[alertType];
   const {error:notifyErr}=await db.from("owner_notifications").insert({owner_user_id:activationResult.data.user_id,card_id:card.id,alert_id:alert.id,notification_type:"car_visitor_alert",title:"تنبيه جديد بخصوص سيارتك",body:bodyText});
-  if(notifyErr)return json({error:"alert_saved_notification_pending",alert_id:alert.id},202);
+  if(notifyErr){
+   if(notifyErr.code==="23505")return json({success:true,alert_id:alert.id},201);
+   return json({error:"alert_saved_notification_pending",alert_id:alert.id},202);
+  }
   return json({success:true,alert_id:alert.id},201);
  }catch{return json({error:"unexpected_server_error"},500);}
 });

@@ -1,152 +1,164 @@
-// Proposed Supabase Edge Function (FOR REVIEW ONLY - NOT DEPLOYED)
-// Path in Supabase project: supabase/functions/create-car-view-session/index.ts
-
-import {createClient} from 'https://esm.sh/@supabase/supabase-js@2';
+import { createClient } from "npm:@supabase/supabase-js@2";
 
 const HASH_REGEX = /^[a-f0-9]{64}$/;
 const MAX_BODY_BYTES = 8 * 1024;
-const SESSION_TTL_SECONDS = 120;
 
 const BASE_HEADERS = {
-  'Content-Type': 'application/json',
-  'Cache-Control': 'no-store, no-cache, must-revalidate, private',
-  'Referrer-Policy': 'no-referrer',
-  'X-Content-Type-Options': 'nosniff',
+  "Content-Type": "application/json",
+  "Cache-Control": "no-store, no-cache, must-revalidate, private",
+  "Referrer-Policy": "no-referrer",
+  "X-Content-Type-Options": "nosniff",
 };
 
 function jsonResponse(payload: Record<string, unknown>, status: number): Response {
-  return new Response(JSON.stringify(payload), {status, headers: BASE_HEADERS});
+  return new Response(JSON.stringify(payload), { status, headers: BASE_HEADERS });
 }
 
 async function parseBoundedJson(
   req: Request
-): Promise<{ok: true; data: Record<string, unknown>} | {ok: false; status: number}> {
-  const declaredLen = Number(req.headers.get('content-length') || '');
+): Promise<{ ok: true; data: Record<string, unknown> } | { ok: false; status: number }> {
+  const declaredLen = Number(req.headers.get("content-length") || "");
   if (Number.isFinite(declaredLen) && declaredLen > MAX_BODY_BYTES) {
-    return {ok: false, status: 413};
+    return { ok: false, status: 413 };
   }
-  const raw = await req.text().catch(() => '');
+  const raw = await req.text().catch(() => "");
   if (!raw) {
-    return {ok: false, status: 400};
+    return { ok: false, status: 400 };
   }
   if (new TextEncoder().encode(raw).byteLength > MAX_BODY_BYTES) {
-    return {ok: false, status: 413};
+    return { ok: false, status: 413 };
   }
   try {
     const parsed: unknown = JSON.parse(raw);
-    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
-      return {ok: false, status: 400};
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+      return { ok: false, status: 400 };
     }
-    return {ok: true, data: parsed as Record<string, unknown>};
+    return { ok: true, data: parsed as Record<string, unknown> };
   } catch {
-    return {ok: false, status: 400};
+    return { ok: false, status: 400 };
   }
 }
 
 Deno.serve(async (req: Request) => {
-  if (req.method !== 'POST') {
-    return jsonResponse({status: 'method_not_allowed'}, 405);
+  if (req.method !== "POST") {
+    return jsonResponse({ status: "method_not_allowed" }, 405);
   }
 
   try {
     const parsed = await parseBoundedJson(req);
     if (!parsed.ok) {
       return jsonResponse(
-        {status: parsed.status === 413 ? 'invalid_request' : 'invalid_or_not_found'},
+        { status: parsed.status === 413 ? "invalid_request" : "invalid_or_not_found" },
         parsed.status
       );
     }
 
-    const tokenHash =
-      typeof parsed.data.token_hash === 'string' ? parsed.data.token_hash.trim() : '';
-    const sessionTokenHash =
-      typeof parsed.data.session_token_hash === 'string'
+    const ch =
+      typeof parsed.data.token_hash === "string" ? parsed.data.token_hash.trim() : "";
+    const sh =
+      typeof parsed.data.session_token_hash === "string"
         ? parsed.data.session_token_hash.trim()
-        : '';
+        : "";
 
-    if (!HASH_REGEX.test(tokenHash) || !HASH_REGEX.test(sessionTokenHash)) {
-      return jsonResponse({status: 'invalid_or_not_found'}, 404);
+    if (!HASH_REGEX.test(ch) || !HASH_REGEX.test(sh)) {
+      return jsonResponse({ status: "invalid_or_not_found" }, 404);
     }
 
-    const supabaseUrl = Deno.env.get('SUPABASE_URL') ?? '';
-    const serviceRoleKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? '';
-    const anonKey = Deno.env.get('SUPABASE_ANON_KEY') ?? '';
+    const supabaseUrl = Deno.env.get("SUPABASE_URL") ?? "";
+    const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
+    const anonKey = Deno.env.get("SUPABASE_ANON_KEY") ?? "";
     if (!supabaseUrl || !serviceRoleKey) {
-      return jsonResponse({status: 'server_unavailable'}, 503);
+      return jsonResponse({ status: "server_unavailable" }, 503);
     }
 
     // 1. Verify card status & visitor block via existing get-car-visitor-page
     const authToken = anonKey || serviceRoleKey;
     const cardRes = await fetch(
-      `${supabaseUrl.replace(/\/$/, '')}/functions/v1/get-car-visitor-page`,
+      `${supabaseUrl.replace(/\/$/, "")}/functions/v1/get-car-visitor-page`,
       {
-        method: 'POST',
+        method: "POST",
         headers: {
-          'Content-Type': 'application/json',
+          "Content-Type": "application/json",
           apikey: authToken,
           Authorization: `Bearer ${authToken}`,
         },
-        body: JSON.stringify({token_hash: tokenHash}),
+        body: JSON.stringify({ token_hash: ch }),
       }
     );
 
     if (cardRes.status === 404) {
-      return jsonResponse({status: 'invalid_or_not_found'}, 404);
+      return jsonResponse({ status: "invalid_or_not_found" }, 404);
     }
     if (cardRes.status === 403) {
       const errBody = (await cardRes.json().catch(() => null)) as Record<string, unknown> | null;
       const status =
-        errBody?.status === 'visitor_blocked'
-          ? 'visitor_blocked'
-          : 'inactive_or_suspended';
-      return jsonResponse({status}, 403);
+        errBody?.status === "visitor_blocked"
+          ? "visitor_blocked"
+          : "inactive_or_suspended";
+      return jsonResponse({ status }, 403);
     }
     if (!cardRes.ok) {
-      return jsonResponse({status: 'server_unavailable'}, 503);
+      return jsonResponse({ status: "server_unavailable" }, 503);
     }
 
     const cardPayload = (await cardRes.json().catch(() => null)) as Record<string, unknown> | null;
-    if (!cardPayload || cardPayload.status !== 'valid') {
+    if (!cardPayload || cardPayload.status !== "valid") {
       return jsonResponse(
         {
           status:
-            typeof cardPayload?.status === 'string'
+            typeof cardPayload?.status === "string"
               ? cardPayload.status
-              : 'inactive_or_suspended',
+              : "inactive_or_suspended",
         },
         403
       );
     }
 
-    // 2. Insert independent 120s session row (UNIQUE session_token_hash prevents reuse; ignores any larger client ttl)
-    const admin = createClient(supabaseUrl, serviceRoleKey);
-    const {data, error} = await admin.rpc('create_car_view_session', {
-      p_session_token_hash: sessionTokenHash,
-      p_card_token_hash: tokenHash,
-      p_ttl_seconds: SESSION_TTL_SECONDS,
+    // 2. Atomically create 120s session (and optional qr_view_opened notification inside DB RPC)
+    const db = createClient(supabaseUrl, serviceRoleKey, {
+      auth: { persistSession: false, autoRefreshToken: false },
+    });
+    const { data, error } = await db.rpc("create_car_view_session", {
+      p_session_token_hash: sh,
+      p_card_token_hash: ch,
     });
 
     if (error) {
-      if (error.code === '23505') {
-        return jsonResponse({status: 'session_token_conflict'}, 409);
+      if (error.code === "23505") {
+        return jsonResponse({ status: "session_token_conflict" }, 409);
       }
-      return jsonResponse({status: 'server_unavailable'}, 503);
+      if (
+        error.message?.includes("card_unavailable") ||
+        error.message?.includes("card_owner_unavailable")
+      ) {
+        return jsonResponse({ status: "inactive_or_suspended" }, 403);
+      }
+      return jsonResponse({ status: "server_unavailable" }, 503);
     }
 
-    if (!Array.isArray(data) || !data[0]) {
-      return jsonResponse({status: 'server_unavailable'}, 503);
-    }
+    const row = (Array.isArray(data) ? data[0] : data) as
+      | {
+          session_id?: string;
+          issued_at?: string;
+          expires_at?: string;
+          server_now?: string;
+        }
+      | null
+      | undefined;
 
-    const row = data[0] as {
-      session_id: string;
-      issued_at: string;
-      expires_at: string;
-      server_now: string;
-    };
+    if (
+      !row ||
+      typeof row.session_id !== "string" ||
+      typeof row.issued_at !== "string" ||
+      typeof row.expires_at !== "string" ||
+      typeof row.server_now !== "string"
+    ) {
+      return jsonResponse({ status: "server_unavailable" }, 503);
+    }
 
     return jsonResponse(
       {
-        status: 'session_created',
+        status: "session_created",
         sessionId: row.session_id,
         issuedAt: Date.parse(row.issued_at),
         expiresAt: Date.parse(row.expires_at),
@@ -155,6 +167,6 @@ Deno.serve(async (req: Request) => {
       200
     );
   } catch {
-    return jsonResponse({status: 'server_unavailable'}, 503);
+    return jsonResponse({ status: "server_unavailable" }, 503);
   }
 });
