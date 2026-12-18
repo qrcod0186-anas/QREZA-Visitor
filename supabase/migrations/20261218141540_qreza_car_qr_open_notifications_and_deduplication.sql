@@ -61,6 +61,7 @@ LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path TO ''
 AS $$
+#variable_conflict use_column
 DECLARE
   v_now timestamptz := clock_timestamp();
   v_expires_at timestamptz := v_now + interval '120 seconds';
