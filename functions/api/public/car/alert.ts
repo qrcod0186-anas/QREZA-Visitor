@@ -5,8 +5,10 @@ import {
   isPlainObject,
   OPAQUE_TOKEN_REGEX,
   parseBoundedJsonBody,
+  sha256Hex,
   VISITOR_KEY_REGEX,
 } from '../../../_lib/carSecurity';
+import {verifyCarAlertViewSession} from '../../../_lib/carSession';
 
 function jsonResponse(
   payload: Record<string, unknown>,
@@ -106,6 +108,10 @@ export async function onRequestPost(context: CfPagesContext): Promise<Response> 
     typeof parsed.data.turnstileToken === 'string'
       ? parsed.data.turnstileToken.trim()
       : '';
+  const viewSessionToken =
+    typeof parsed.data.viewSessionToken === 'string'
+      ? parsed.data.viewSessionToken.trim()
+      : '';
 
   if (!OPAQUE_TOKEN_REGEX.test(rawToken)) {
     return jsonResponse({status: 'invalid_or_not_found'}, 404, headers);
@@ -125,6 +131,17 @@ export async function onRequestPost(context: CfPagesContext): Promise<Response> 
 
   if (!turnstileToken) {
     return jsonResponse({status: 'security_failed'}, 400, headers);
+  }
+
+  const tokenHash = await sha256Hex(rawToken);
+  const viewSessionCheck = await verifyCarAlertViewSession(
+    context.request,
+    context.env,
+    tokenHash,
+    viewSessionToken
+  );
+  if (!viewSessionCheck.ok) {
+    return jsonResponse({status: 'session_expired'}, 410, headers);
   }
 
   const submitFunctionUrl =

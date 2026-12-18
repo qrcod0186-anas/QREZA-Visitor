@@ -308,6 +308,60 @@
   box-shadow: none;
 }
 
+.font-cairo {
+  font-family: "Cairo", "Tajawal", -apple-system, BlinkMacSystemFont, sans-serif;
+}
+
+.text-gold-gradient {
+  background: linear-gradient(135deg, #F3D37A 0%, #D4AF37 50%, #AA8A2A 100%);
+  -webkit-background-clip: text;
+  -webkit-text-fill-color: transparent;
+  background-clip: text;
+}
+
+.bg-gold-gradient {
+  background: linear-gradient(135deg, #F3D37A 0%, #D4AF37 55%, #B89328 100%);
+}
+
+.bg-gold-gradient:hover {
+  background: linear-gradient(135deg, #FCE49A 0%, #E0BC44 55%, #C9A231 100%);
+}
+
+.glass-card {
+  background: rgba(18, 18, 22, 0.78);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border: 1px solid rgba(212, 175, 55, 0.16);
+  transition: transform 0.28s var(--ease-luxury), border-color 0.28s ease, box-shadow 0.28s ease;
+}
+
+.glass-card:hover {
+  border-color: rgba(243, 211, 122, 0.42);
+  box-shadow: 0 12px 35px -10px rgba(212, 175, 55, 0.16);
+  transform: translateY(-3px);
+}
+
+.royal-grid-bg {
+  background-image:
+    radial-gradient(circle at 50% 0%, rgba(212, 175, 55, 0.14) 0%, transparent 55%),
+    linear-gradient(rgba(212, 175, 55, 0.03) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(212, 175, 55, 0.03) 1px, transparent 1px);
+  background-size: 100% 100%, 44px 44px, 44px 44px;
+}
+
+@keyframes floatCard {
+  0%, 100% {
+    transform: translateY(0px);
+  }
+  50% {
+    transform: translateY(-8px);
+  }
+}
+
+.animate-float {
+  animation: floatCard 6s ease-in-out infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: 0.01ms !important;

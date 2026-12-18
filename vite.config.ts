@@ -12,6 +12,10 @@ import {
   onRequestOptions as alertOptions,
   onRequestPost as alertPost,
 } from './functions/api/public/car/alert';
+import {
+  onRequestOptions as sessionInvalidateOptions,
+  onRequestPost as sessionInvalidatePost,
+} from './functions/api/public/car/session-invalidate';
 
 function pagesFunctionsDevBridge(cfEnv: CfEnv): Plugin {
   return {
@@ -22,9 +26,16 @@ function pagesFunctionsDevBridge(cfEnv: CfEnv): Plugin {
         const rawUrl = req.url || '/';
         const pathname = rawUrl.split('?')[0];
 
+        if (pathname.startsWith('/q/')) {
+          res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+          res.setHeader('Pragma', 'no-cache');
+          res.setHeader('Expires', '0');
+        }
+
         if (
           pathname !== '/api/public/car/resolve' &&
-          pathname !== '/api/public/car/alert'
+          pathname !== '/api/public/car/alert' &&
+          pathname !== '/api/public/car/session-invalidate'
         ) {
           next();
           return;
@@ -71,11 +82,19 @@ function pagesFunctionsDevBridge(cfEnv: CfEnv): Plugin {
           } else {
             webResponse = new Response(null, {status: 405});
           }
-        } else {
+        } else if (pathname === '/api/public/car/alert') {
           if (method === 'OPTIONS') {
             webResponse = await alertOptions({request: webRequest, env: cfEnv});
           } else if (method === 'POST') {
             webResponse = await alertPost({request: webRequest, env: cfEnv});
+          } else {
+            webResponse = new Response(null, {status: 405});
+          }
+        } else {
+          if (method === 'OPTIONS') {
+            webResponse = await sessionInvalidateOptions({request: webRequest, env: cfEnv});
+          } else if (method === 'POST') {
+            webResponse = await sessionInvalidatePost({request: webRequest, env: cfEnv});
           } else {
             webResponse = new Response(null, {status: 405});
           }
@@ -104,6 +123,8 @@ export default defineConfig(({mode}) => {
     SUPABASE_ANON_KEY: process.env.SUPABASE_ANON_KEY || loaded.SUPABASE_ANON_KEY,
     TURNSTILE_SECRET_KEY:
       process.env.TURNSTILE_SECRET_KEY || loaded.TURNSTILE_SECRET_KEY,
+    CAR_VIEW_SESSION_SECRET:
+      process.env.CAR_VIEW_SESSION_SECRET || loaded.CAR_VIEW_SESSION_SECRET,
     ALLOWED_ORIGINS: process.env.ALLOWED_ORIGINS || loaded.ALLOWED_ORIGINS,
     APP_URL: process.env.APP_URL || loaded.APP_URL,
   };

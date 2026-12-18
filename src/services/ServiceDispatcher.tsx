@@ -4,6 +4,7 @@ import {CarVisitorPage} from './car/CarVisitorPage';
 interface ServiceDispatcherProps {
   token: string;
   serviceCode?: ServiceCode;
+  onNavigateHome?: (options?: {expiredNotice?: boolean}) => void;
 }
 
 /**
@@ -14,10 +15,17 @@ interface ServiceDispatcherProps {
 export function ServiceDispatcher({
   token,
   serviceCode = 'car',
+  onNavigateHome,
 }: ServiceDispatcherProps) {
   switch (serviceCode) {
     case 'car':
     default:
-      return <CarVisitorPage key={token} token={token} />;
+      return (
+        <CarVisitorPage
+          key={token}
+          token={token}
+          onNavigateHome={onNavigateHome}
+        />
+      );
   }
 }

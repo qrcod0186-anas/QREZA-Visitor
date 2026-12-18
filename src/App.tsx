@@ -1,4 +1,4 @@
-import {useEffect, useState} from 'react';
+import {useCallback, useEffect, useState} from 'react';
 import {VisitorHeader} from './components/VisitorHeader';
 import {VisitorHomePage, VisitorNotFoundPage} from './components/VisitorHomePage';
 import {matchVisitorRoute} from './lib/routeMatcher';
@@ -6,6 +6,7 @@ import {ServiceDispatcher} from './services/ServiceDispatcher';
 
 export default function App() {
   const [pathname, setPathname] = useState(() => window.location.pathname);
+  const [expiredNotice, setExpiredNotice] = useState(false);
 
   useEffect(() => {
     const handlePopState = () => {
@@ -17,7 +18,27 @@ export default function App() {
     };
   }, []);
 
+  const navigateHome = useCallback((options?: {expiredNotice?: boolean}) => {
+    try {
+      window.history.replaceState(null, '', '/');
+    } catch {
+      // Ignore history restriction errors
+    }
+    setExpiredNotice(Boolean(options?.expiredNotice));
+    setPathname('/');
+    window.scrollTo({top: 0, behavior: 'auto'});
+  }, []);
+
   const route = matchVisitorRoute(pathname);
+
+  if (route.kind === 'home') {
+    return (
+      <VisitorHomePage
+        expiredNotice={expiredNotice}
+        onDismissExpiredNotice={() => setExpiredNotice(false)}
+      />
+    );
+  }
 
   return (
     <div className="qreza-page-wrap">
@@ -26,10 +47,15 @@ export default function App() {
 
         <main className="flex-1">
           {route.kind === 'qr' && (
-            <ServiceDispatcher token={route.token} serviceCode="car" />
+            <ServiceDispatcher
+              token={route.token}
+              serviceCode="car"
+              onNavigateHome={navigateHome}
+            />
           )}
-          {route.kind === 'home' && <VisitorHomePage />}
-          {route.kind === 'not_found' && <VisitorNotFoundPage />}
+          {route.kind === 'not_found' && (
+            <VisitorNotFoundPage onReturnHome={() => navigateHome()} />
+          )}
         </main>
 
         <footer className="mt-8 border-t border-[rgba(255,255,255,0.06)] pt-5 text-center">

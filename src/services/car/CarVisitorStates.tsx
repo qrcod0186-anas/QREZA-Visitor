@@ -1,6 +1,8 @@
 import {
   AlertTriangle,
   Ban,
+  Clock,
+  Home,
   Link2Off,
   PauseCircle,
   RefreshCw,
@@ -47,11 +49,26 @@ export function CarVisitorLoadingState() {
 interface ErrorStateProps {
   status: Exclude<VisitorPageStatus, 'loading' | 'valid'>;
   onRetry?: () => void;
+  onReturnHome?: () => void;
 }
 
-export function CarVisitorErrorState({status, onRetry}: ErrorStateProps) {
+export function CarVisitorErrorState({
+  status,
+  onRetry,
+  onReturnHome,
+}: ErrorStateProps) {
   const config = (() => {
     switch (status) {
+      case 'session_expired':
+        return {
+          icon: Clock,
+          iconClass: 'border-[rgba(212,175,98,0.4)] bg-[rgba(212,175,98,0.14)] text-[#E8CD8C]',
+          title: 'انتهت مهلة عرض بيانات السيارة',
+          description:
+            'انتهت مهلة عرض بيانات السيارة. يرجى مسح رمز QR مرة أخرى لعرض البيانات.',
+          canRetry: false,
+          canGoHome: true,
+        };
       case 'invalid_or_not_found':
         return {
           icon: Link2Off,
@@ -60,6 +77,7 @@ export function CarVisitorErrorState({status, onRetry}: ErrorStateProps) {
           description:
             'تعذر العثور على صفحة سيارة مطابقة لهذا الرابط. تأكد من مسح رمز QR الصحيح المثبت على السيارة.',
           canRetry: false,
+          canGoHome: true,
         };
       case 'inactive_or_suspended':
         return {
@@ -69,6 +87,7 @@ export function CarVisitorErrorState({status, onRetry}: ErrorStateProps) {
           description:
             'أوقف مالك الكارت استقبال التنبيهات مؤقتًا أو أن هذا الكارت لم يعد مفعلًا في الوقت الحالي.',
           canRetry: false,
+          canGoHome: true,
         };
       case 'visitor_blocked':
         return {
@@ -78,6 +97,7 @@ export function CarVisitorErrorState({status, onRetry}: ErrorStateProps) {
           description:
             'تم تقييد الوصول لإرسال التنبيهات مؤقتًا وفق ضوابط الحماية ومنع إساءة الاستخدام.',
           canRetry: false,
+          canGoHome: true,
         };
       case 'server_unavailable':
       default:
@@ -88,6 +108,7 @@ export function CarVisitorErrorState({status, onRetry}: ErrorStateProps) {
           description:
             'حدث تعذر مؤقت أثناء تحميل بيانات صفحة السيارة. يُرجى التحقق من اتصالك بالإنترنت والمحاولة مرة أخرى.',
           canRetry: true,
+          canGoHome: true,
         };
     }
   })();
@@ -96,7 +117,7 @@ export function CarVisitorErrorState({status, onRetry}: ErrorStateProps) {
 
   return (
     <div className="py-8">
-      <section className="qreza-vehicle-card text-center">
+      <section className="qreza-vehicle-card text-center" role="alert" aria-live="assertive">
         <div
           className={`mx-auto mb-5 flex h-14 w-14 items-center justify-center rounded-2xl border ${config.iconClass}`}
         >
@@ -111,8 +132,14 @@ export function CarVisitorErrorState({status, onRetry}: ErrorStateProps) {
           {config.description}
         </p>
 
-        {config.canRetry && onRetry && (
-          <div className="mt-6">
+        {status === 'session_expired' && (
+          <p className="mt-3 text-xs text-[#D4AF62]">
+            سيتم نقلك إلى الصفحة الرئيسية تلقائيًا...
+          </p>
+        )}
+
+        <div className="mt-6 flex flex-col gap-3">
+          {config.canRetry && onRetry && (
             <button
               type="button"
               onClick={onRetry}
@@ -121,8 +148,19 @@ export function CarVisitorErrorState({status, onRetry}: ErrorStateProps) {
               <RefreshCw className="h-4 w-4" aria-hidden="true" />
               <span>إعادة المحاولة</span>
             </button>
-          </div>
-        )}
+          )}
+
+          {config.canGoHome && onReturnHome && (
+            <button
+              type="button"
+              onClick={onReturnHome}
+              className="inline-flex min-h-[46px] w-full items-center justify-center gap-2 rounded-[14px] border border-[rgba(212,175,98,0.35)] bg-[#141414] px-4 py-2.5 text-[0.9rem] font-bold text-[#E8CD8C] transition-colors hover:border-[#D4AF62] hover:bg-[rgba(212,175,98,0.1)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#D4AF62]"
+            >
+              <Home className="h-4 w-4" aria-hidden="true" />
+              <span>العودة إلى الصفحة الرئيسية</span>
+            </button>
+          )}
+        </div>
       </section>
     </div>
   );

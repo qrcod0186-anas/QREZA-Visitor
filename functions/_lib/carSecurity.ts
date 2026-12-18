@@ -4,6 +4,7 @@ export interface CfEnv {
   SUPABASE_SUBMIT_ALERT_FUNCTION_URL?: string;
   SUPABASE_ANON_KEY?: string;
   TURNSTILE_SECRET_KEY?: string;
+  CAR_VIEW_SESSION_SECRET?: string;
   ALLOWED_ORIGINS?: string;
   APP_URL?: string;
 }
@@ -36,7 +37,9 @@ export function buildSecurityHeaders(
   const baseHeaders: Record<string, string> = {
     'Referrer-Policy': 'no-referrer',
     'X-Content-Type-Options': 'nosniff',
-    'Cache-Control': 'no-store',
+    'Cache-Control': 'no-store, no-cache, must-revalidate, private',
+    Pragma: 'no-cache',
+    Expires: '0',
   };
 
   const origin = request.headers.get('Origin');

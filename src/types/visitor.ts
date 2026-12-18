@@ -10,6 +10,7 @@ export type CarAlertType =
 export type VisitorPageStatus =
   | 'loading'
   | 'valid'
+  | 'session_expired'
   | 'invalid_or_not_found'
   | 'inactive_or_suspended'
   | 'visitor_blocked'
@@ -22,6 +23,7 @@ export type AlertSubmissionStatus =
   | 'alert_success'
   | 'rate_limited'
   | 'duplicate_cooldown'
+  | 'session_expired'
   | 'security_failed'
   | 'blocked_visitor'
   | 'submit_error';
@@ -47,12 +49,21 @@ export interface CarContactPublicInfo {
   phoneE164: string | null;
 }
 
+export interface CarViewSessionInfo {
+  token: string;
+  sessionId: string;
+  issuedAt: number;
+  expiresAt: number;
+  serverNow: number;
+}
+
 export interface CarVisitorPublicData {
   status: Exclude<VisitorPageStatus, 'loading'>;
   service?: ServiceCode;
   ownerDisplayName?: string | null;
   vehicle?: CarVehiclePublicSummary | null;
   contact?: CarContactPublicInfo;
+  viewSession?: CarViewSessionInfo;
 }
 
 export interface CarAlertOption {

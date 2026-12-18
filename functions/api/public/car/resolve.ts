@@ -7,6 +7,10 @@ import {
   sanitizePublicCarPayload,
   sha256Hex,
 } from '../../../_lib/carSecurity';
+import {
+  checkExistingCarViewCookie,
+  issueOrResumeCarViewSession,
+} from '../../../_lib/carSession';
 
 function jsonResponse(
   payload: Record<string, unknown>,
@@ -53,6 +57,18 @@ export async function onRequestPost(context: CfPagesContext): Promise<Response> 
     return jsonResponse({status: 'invalid_or_not_found'}, 404, headers);
   }
 
+  const tokenHash = await sha256Hex(rawToken);
+  const preCheckNow = Date.now();
+  const existingSessionState = await checkExistingCarViewCookie(
+    context.request,
+    context.env,
+    tokenHash,
+    preCheckNow
+  );
+  if (existingSessionState.state === 'expired') {
+    return jsonResponse({status: 'session_expired'}, 410, headers);
+  }
+
   const resolveFunctionUrl =
     context.env.SUPABASE_CAR_PAGE_FUNCTION_URL ||
     (context.env.SUPABASE_URL
@@ -64,7 +80,6 @@ export async function onRequestPost(context: CfPagesContext): Promise<Response> 
   }
 
   try {
-    const tokenHash = await sha256Hex(rawToken);
     const upstreamHeaders: Record<string, string> = {
       'Content-Type': 'application/json',
     };
@@ -111,17 +126,47 @@ export async function onRequestPost(context: CfPagesContext): Promise<Response> 
     }
 
     const sanitized = sanitizePublicCarPayload(payload);
-    const statusCode =
-      sanitized.status === 'valid'
-        ? 200
-        : sanitized.status === 'invalid_or_not_found'
+    if (sanitized.status !== 'valid') {
+      const statusCode =
+        sanitized.status === 'invalid_or_not_found'
           ? 404
           : sanitized.status === 'inactive_or_suspended' ||
               sanitized.status === 'visitor_blocked'
             ? 403
             : 503;
+      return jsonResponse(sanitized, statusCode, headers);
+    }
 
-    return jsonResponse(sanitized, statusCode, headers);
+    const sessionNow = Date.now();
+    const viewSessionResult = await issueOrResumeCarViewSession(
+      context.request,
+      context.env,
+      tokenHash,
+      sessionNow
+    );
+    if (!viewSessionResult.ok) {
+      return jsonResponse({status: 'session_expired'}, 410, headers);
+    }
+
+    const responseHeaders = {...headers};
+    if (viewSessionResult.setCookieHeader) {
+      responseHeaders['Set-Cookie'] = viewSessionResult.setCookieHeader;
+    }
+
+    return jsonResponse(
+      {
+        ...sanitized,
+        viewSession: {
+          token: viewSessionResult.signedToken,
+          sessionId: viewSessionResult.session.sid,
+          issuedAt: viewSessionResult.session.iat,
+          expiresAt: viewSessionResult.session.exp,
+          serverNow: sessionNow,
+        },
+      },
+      200,
+      responseHeaders
+    );
   } catch {
     return jsonResponse({status: 'server_unavailable'}, 503, headers);
   }

@@ -18,7 +18,11 @@ import {
 } from 'lucide-react';
 import {useCallback, useEffect, useId, useRef, useState} from 'react';
 import {TurnstileWidget} from '../../components/TurnstileWidget';
-import {resolveCarVisitorPage, submitCarVisitorAlert} from '../../lib/carServiceApi';
+import {
+  invalidateCarViewSession,
+  resolveCarVisitorPage,
+  submitCarVisitorAlert,
+} from '../../lib/carServiceApi';
 import {getOrCreateVisitorKey} from '../../lib/visitorIdentity';
 import type {
   AlertSubmissionStatus,
@@ -32,6 +36,14 @@ import {CarVisitorErrorState, CarVisitorLoadingState} from './CarVisitorStates';
 
 interface CarVisitorPageProps {
   token: string;
+  onNavigateHome?: (options?: {expiredNotice?: boolean}) => void;
+}
+
+function formatCountdown(totalSeconds: number): string {
+  const clamped = Math.max(0, Math.floor(totalSeconds));
+  const mins = Math.floor(clamped / 60);
+  const secs = clamped % 60;
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
 }
 
 type DesignCardId = 'blocking' | 'lights' | 'condition' | 'other';
@@ -78,10 +90,11 @@ const OTHER_QUICK_CHIPS: readonly string[] = [
 
 const MAX_OTHER_DETAILS_LENGTH = 1000;
 
-export function CarVisitorPage({token}: CarVisitorPageProps) {
+export function CarVisitorPage({token, onNavigateHome}: CarVisitorPageProps) {
   const [pageStatus, setPageStatus] = useState<VisitorPageStatus>('loading');
   const [publicData, setPublicData] = useState<CarVisitorPublicData | null>(null);
   const [reloadNonce, setReloadNonce] = useState(0);
+  const [remainingSeconds, setRemainingSeconds] = useState<number | null>(null);
 
   // Alert workflow state — strictly scoped and reset per token
   const [selectedCardId, setSelectedCardId] = useState<DesignCardId | null>(null);
@@ -94,53 +107,210 @@ export function CarVisitorPage({token}: CarVisitorPageProps) {
 
   const activeRequestIdRef = useRef(0);
   const isSubmittingRef = useRef(false);
+  const isExpiredRef = useRef(false);
+  const viewSessionTokenRef = useRef<string | null>(null);
+  const monotonicDeadlineRef = useRef<number | null>(null);
+  const resolveAbortRef = useRef<AbortController | null>(null);
+  const alertAbortRef = useRef<AbortController | null>(null);
   const composerRef = useRef<HTMLDivElement | null>(null);
   const detailsFieldId = useId();
 
-  const loadVisitorCard = useCallback((activeToken: string, signal: AbortSignal) => {
-    const requestId = ++activeRequestIdRef.current;
+  const expireSession = useCallback(
+    (shouldInvalidateServer = true) => {
+      if (isExpiredRef.current) {
+        return;
+      }
+      isExpiredRef.current = true;
+      activeRequestIdRef.current += 1;
 
-    setPageStatus('loading');
-    setPublicData(null);
-    setSelectedCardId(null);
-    setSelectedAlert(null);
-    setOtherDetails('');
-    setDetailsValidationError(null);
-    setSubmissionStatus('idle');
-    setTurnstileToken(null);
-    isSubmittingRef.current = false;
+      resolveAbortRef.current?.abort();
+      resolveAbortRef.current = null;
+      alertAbortRef.current?.abort();
+      alertAbortRef.current = null;
 
-    resolveCarVisitorPage(activeToken, signal)
-      .then((result) => {
-        if (signal.aborted || activeRequestIdRef.current !== requestId) {
-          return;
-        }
-        if (result.status === 'valid') {
-          setPublicData(result);
-          setPageStatus('valid');
-        } else {
-          setPublicData(null);
-          setPageStatus(result.status);
-        }
-      })
-      .catch((err) => {
-        if (err instanceof DOMException && err.name === 'AbortError') {
-          return;
-        }
-        if (activeRequestIdRef.current === requestId) {
-          setPublicData(null);
-          setPageStatus('server_unavailable');
-        }
-      });
-  }, []);
+      const sessionTokenToRevoke = viewSessionTokenRef.current;
+      viewSessionTokenRef.current = null;
+      monotonicDeadlineRef.current = null;
+      isSubmittingRef.current = false;
+
+      setPublicData(null);
+      setRemainingSeconds(0);
+      setSelectedCardId(null);
+      setSelectedAlert(null);
+      setOtherDetails('');
+      setDetailsValidationError(null);
+      setTurnstileToken(null);
+      setSubmissionStatus('session_expired');
+      setPageStatus('session_expired');
+
+      if (shouldInvalidateServer) {
+        void invalidateCarViewSession(token, sessionTokenToRevoke, true);
+      }
+    },
+    [token]
+  );
+
+  const loadVisitorCard = useCallback(
+    (activeToken: string, signal: AbortSignal) => {
+      const requestId = ++activeRequestIdRef.current;
+
+      isExpiredRef.current = false;
+      viewSessionTokenRef.current = null;
+      monotonicDeadlineRef.current = null;
+      isSubmittingRef.current = false;
+
+      setPageStatus('loading');
+      setPublicData(null);
+      setRemainingSeconds(null);
+      setSelectedCardId(null);
+      setSelectedAlert(null);
+      setOtherDetails('');
+      setDetailsValidationError(null);
+      setSubmissionStatus('idle');
+      setTurnstileToken(null);
+
+      resolveCarVisitorPage(activeToken, signal)
+        .then((result) => {
+          if (signal.aborted || activeRequestIdRef.current !== requestId) {
+            return;
+          }
+          if (result.status === 'valid' && result.viewSession) {
+            const serverRemainingMs = Math.max(
+              0,
+              Math.min(120_000, result.viewSession.expiresAt - result.viewSession.serverNow)
+            );
+            if (serverRemainingMs <= 0) {
+              expireSession(true);
+              return;
+            }
+            viewSessionTokenRef.current = result.viewSession.token;
+            monotonicDeadlineRef.current = performance.now() + serverRemainingMs;
+            setRemainingSeconds(Math.ceil(serverRemainingMs / 1000));
+            setPublicData(result);
+            setPageStatus('valid');
+          } else if (result.status === 'session_expired') {
+            expireSession(false);
+          } else {
+            viewSessionTokenRef.current = null;
+            monotonicDeadlineRef.current = null;
+            setPublicData(null);
+            setRemainingSeconds(null);
+            setPageStatus(result.status);
+          }
+        })
+        .catch((err) => {
+          if (err instanceof DOMException && err.name === 'AbortError') {
+            return;
+          }
+          if (activeRequestIdRef.current === requestId) {
+            viewSessionTokenRef.current = null;
+            monotonicDeadlineRef.current = null;
+            setPublicData(null);
+            setRemainingSeconds(null);
+            setPageStatus('server_unavailable');
+          }
+        });
+    },
+    [expireSession]
+  );
 
   useEffect(() => {
     const controller = new AbortController();
+    resolveAbortRef.current = controller;
     loadVisitorCard(token, controller.signal);
     return () => {
       controller.abort();
+      if (resolveAbortRef.current === controller) {
+        resolveAbortRef.current = null;
+      }
     };
   }, [token, reloadNonce, loadVisitorCard]);
+
+  // Enforce 120s monotonic expiry continuously and on tab/window resume
+  useEffect(() => {
+    if (pageStatus !== 'valid') {
+      return;
+    }
+
+    const syncDeadline = () => {
+      const deadline = monotonicDeadlineRef.current;
+      if (deadline === null) {
+        expireSession(true);
+        return;
+      }
+      const remainingMs = deadline - performance.now();
+      if (remainingMs <= 0) {
+        expireSession(true);
+        return;
+      }
+      setRemainingSeconds(Math.ceil(remainingMs / 1000));
+    };
+
+    syncDeadline();
+    const intervalId = window.setInterval(syncDeadline, 500);
+    const handleVisibilityOrFocus = () => {
+      if (document.visibilityState === 'visible') {
+        syncDeadline();
+      }
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
+    window.addEventListener('focus', syncDeadline);
+
+    return () => {
+      window.clearInterval(intervalId);
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
+      window.removeEventListener('focus', syncDeadline);
+    };
+  }, [pageStatus, expireSession]);
+
+  // Protect against Back-Forward Cache (bfcache) restoring stale vehicle data
+  useEffect(() => {
+    const handlePageShow = (event: PageTransitionEvent) => {
+      if (!event.persisted) {
+        return;
+      }
+      const deadline = monotonicDeadlineRef.current;
+      if (
+        isExpiredRef.current ||
+        deadline === null ||
+        performance.now() >= deadline
+      ) {
+        expireSession(true);
+        return;
+      }
+      setPublicData(null);
+      setReloadNonce((n) => n + 1);
+    };
+
+    window.addEventListener('pageshow', handlePageShow);
+    return () => {
+      window.removeEventListener('pageshow', handlePageShow);
+    };
+  }, [expireSession]);
+
+  // Clear memory and abort pending requests on unmount
+  useEffect(() => {
+    return () => {
+      resolveAbortRef.current?.abort();
+      alertAbortRef.current?.abort();
+      viewSessionTokenRef.current = null;
+      monotonicDeadlineRef.current = null;
+    };
+  }, []);
+
+  // Auto-redirect safely to home after expiry notice is displayed
+  useEffect(() => {
+    if (pageStatus !== 'session_expired' || !onNavigateHome) {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      onNavigateHome({expiredNotice: true});
+    }, 3800);
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [pageStatus, onNavigateHome]);
 
   if (pageStatus === 'loading') {
     return <CarVisitorLoadingState />;
@@ -151,6 +321,11 @@ export function CarVisitorPage({token}: CarVisitorPageProps) {
       <CarVisitorErrorState
         status={pageStatus}
         onRetry={() => setReloadNonce((n) => n + 1)}
+        onReturnHome={
+          onNavigateHome
+            ? () => onNavigateHome({expiredNotice: pageStatus === 'session_expired'})
+            : undefined
+        }
       />
     );
   }
@@ -160,6 +335,7 @@ export function CarVisitorPage({token}: CarVisitorPageProps) {
       <CarVisitorErrorState
         status="server_unavailable"
         onRetry={() => setReloadNonce((n) => n + 1)}
+        onReturnHome={onNavigateHome ? () => onNavigateHome() : undefined}
       />
     );
   }
@@ -243,6 +419,18 @@ export function CarVisitorPage({token}: CarVisitorPageProps) {
       return;
     }
 
+    const deadline = monotonicDeadlineRef.current;
+    const activeViewSessionToken = viewSessionTokenRef.current;
+    if (
+      isExpiredRef.current ||
+      deadline === null ||
+      performance.now() >= deadline ||
+      !activeViewSessionToken
+    ) {
+      expireSession(true);
+      return;
+    }
+
     if (selectedAlert === 'other') {
       if (trimmedOtherDetails.length === 0) {
         setDetailsValidationError('يرجى كتابة رسالة قصيرة توضح سبب التواصل.');
@@ -261,6 +449,10 @@ export function CarVisitorPage({token}: CarVisitorPageProps) {
       return;
     }
 
+    const controller = new AbortController();
+    alertAbortRef.current?.abort();
+    alertAbortRef.current = controller;
+
     isSubmittingRef.current = true;
     setDetailsValidationError(null);
     setSubmissionStatus('submitting');
@@ -270,21 +462,40 @@ export function CarVisitorPage({token}: CarVisitorPageProps) {
       const outcome = await submitCarVisitorAlert({
         token,
         visitorKey,
+        viewSessionToken: activeViewSessionToken,
         alertType: selectedAlert,
         details: selectedAlert === 'other' ? trimmedOtherDetails : '',
         turnstileToken,
+        signal: controller.signal,
       });
+
+      if (controller.signal.aborted || isExpiredRef.current) {
+        return;
+      }
+
+      if (outcome.status === 'session_expired') {
+        expireSession(false);
+        return;
+      }
 
       setSubmissionStatus(outcome.status);
       if (outcome.status !== 'alert_success') {
         setTurnstileToken(null);
         setTurnstileResetNonce((n) => n + 1);
       }
-    } catch {
-      setSubmissionStatus('security_failed');
-      setTurnstileToken(null);
-      setTurnstileResetNonce((n) => n + 1);
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        return;
+      }
+      if (!isExpiredRef.current) {
+        setSubmissionStatus('security_failed');
+        setTurnstileToken(null);
+        setTurnstileResetNonce((n) => n + 1);
+      }
     } finally {
+      if (alertAbortRef.current === controller) {
+        alertAbortRef.current = null;
+      }
       isSubmittingRef.current = false;
     }
   };
@@ -335,9 +546,20 @@ export function CarVisitorPage({token}: CarVisitorPageProps) {
             <Shield className="h-[15px] w-[15px]" aria-hidden="true" />
             <span>بطاقة تعريف المركبة</span>
           </span>
-          <span className="inline-flex items-center gap-1 rounded-full bg-[rgba(255,255,255,0.04)] px-2.5 py-0.5 text-[0.72rem] text-[#9A968F]">
-            <Lock className="h-3 w-3" aria-hidden="true" />
-            <span>خصوصية محمية</span>
+          <span
+            className="inline-flex items-center gap-1.5 text-[0.74rem] text-[#9A968F]"
+            aria-live="off"
+          >
+            <Lock className="h-3 w-3 text-[#D4AF62]" aria-hidden="true" />
+            <span>جلسة عرض</span>
+            {remainingSeconds !== null && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="font-mono font-bold tabular-nums text-[#E8CD8C]">
+                  {formatCountdown(remainingSeconds)}
+                </span>
+              </>
+            )}
           </span>
         </div>
 
