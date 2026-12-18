@@ -46,7 +46,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS owner_notifications_alert_id_uidx
 CREATE UNIQUE INDEX IF NOT EXISTS owner_notifications_session_id_uidx
   ON public.owner_notifications (session_id);
 
--- 6. Update public.create_car_view_session(text, text) with SECURITY DEFINER, SET search_path TO '', 120s TTL, and atomic qr_view_opened notification
+-- 6. Update public.create_car_view_session(text, text) with SECURITY DEFINER, SET search_path TO '', 120s TTL via clock_timestamp(), FOR SHARE OF c, and atomic qr_view_opened notification
 CREATE OR REPLACE FUNCTION public.create_car_view_session(
   p_session_token_hash text,
   p_card_token_hash text
@@ -62,7 +62,7 @@ SECURITY DEFINER
 SET search_path TO ''
 AS $$
 DECLARE
-  v_now timestamptz := now();
+  v_now timestamptz := clock_timestamp();
   v_expires timestamptz := v_now + interval '120 seconds';
   v_card_id uuid;
   v_owner_user_id uuid;
@@ -84,7 +84,8 @@ BEGIN
   WHERE c.qr_token_hash = p_card_token_hash
     AND c.status = 'active'
     AND s.service_code = 'car'
-  LIMIT 1;
+  LIMIT 1
+  FOR SHARE OF c;
 
   IF v_card_id IS NULL THEN
     RAISE EXCEPTION 'card_unavailable';
@@ -107,8 +108,7 @@ BEGIN
     card_id,
     status,
     issued_at,
-    expires_at,
-    created_at
+    expires_at
   )
   VALUES (
     p_session_token_hash,
@@ -116,21 +116,23 @@ BEGIN
     v_card_id,
     'active',
     v_now,
-    v_expires,
-    v_now
+    v_expires
   )
   RETURNING car_view_sessions.session_id
   INTO v_session_id;
 
-  -- Default notify_on_qr_scan to false if no preference row exists
-  SELECT COALESCE(p.notify_on_qr_scan, false)
-  INTO v_notify_on_qr_scan
-  FROM public.qr_card_notification_preferences p
-  WHERE p.card_id = v_card_id
-    AND p.owner_user_id = v_owner_user_id
-  LIMIT 1;
+  v_notify_on_qr_scan := COALESCE(
+    (
+      SELECT p.notify_on_qr_scan
+      FROM public.qr_card_notification_preferences p
+      WHERE p.card_id = v_card_id
+        AND p.owner_user_id = v_owner_user_id
+      LIMIT 1
+    ),
+    false
+  );
 
-  IF COALESCE(v_notify_on_qr_scan, false) IS TRUE THEN
+  IF v_notify_on_qr_scan IS TRUE THEN
     INSERT INTO public.owner_notifications (
       owner_user_id,
       card_id,
@@ -144,8 +146,8 @@ BEGIN
       v_card_id,
       v_session_id,
       'qr_view_opened',
-      'تم فتح بطاقة سيارتك',
-      'قام أحد الزوار بمسح رمز QR وعرض صفحة سيارتك.'
+      'تم فتح رابط QR',
+      'تم فتح رابط QR الخاص بسيارتك.'
     )
     ON CONFLICT (session_id) DO NOTHING;
   END IF;
