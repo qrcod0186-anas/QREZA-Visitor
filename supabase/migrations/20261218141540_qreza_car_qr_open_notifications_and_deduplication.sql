@@ -63,7 +63,7 @@ SET search_path TO ''
 AS $$
 DECLARE
   v_now timestamptz := clock_timestamp();
-  v_expires timestamptz := v_now + interval '120 seconds';
+  v_expires_at timestamptz := v_now + interval '120 seconds';
   v_card_id uuid;
   v_owner_user_id uuid;
   v_session_id uuid;
@@ -84,6 +84,12 @@ BEGIN
   WHERE c.qr_token_hash = p_card_token_hash
     AND c.status = 'active'
     AND s.service_code = 'car'
+    AND EXISTS (
+      SELECT 1
+      FROM public.card_activations ca
+      WHERE ca.card_id = c.id
+        AND ca.deactivated_at IS NULL
+    )
   LIMIT 1
   FOR SHARE OF c;
 
@@ -104,19 +110,19 @@ BEGIN
 
   INSERT INTO public.car_view_sessions (
     session_token_hash,
-    card_token_hash,
     card_id,
+    card_token_hash,
     status,
     issued_at,
     expires_at
   )
   VALUES (
     p_session_token_hash,
-    p_card_token_hash,
     v_card_id,
+    p_card_token_hash,
     'active',
     v_now,
-    v_expires
+    v_expires_at
   )
   RETURNING car_view_sessions.session_id
   INTO v_session_id;
@@ -153,7 +159,7 @@ BEGIN
   END IF;
 
   RETURN QUERY
-  SELECT v_session_id, v_now, v_expires, v_now;
+  SELECT v_session_id, v_now, v_expires_at, v_now;
 END;
 $$;
 
