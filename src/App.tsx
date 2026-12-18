@@ -29,6 +29,18 @@ export default function App() {
     window.scrollTo({top: 0, behavior: 'auto'});
   }, []);
 
+  const navigateToTempSession = useCallback((sessionToken: string) => {
+    const targetPath = `/v/${encodeURIComponent(sessionToken)}`;
+    try {
+      window.history.replaceState(null, '', targetPath);
+    } catch {
+      // Ignore history restriction errors
+    }
+    setExpiredNotice(false);
+    setPathname(targetPath);
+    window.scrollTo({top: 0, behavior: 'auto'});
+  }, []);
+
   const route = matchVisitorRoute(pathname);
 
   if (route.kind === 'home') {
@@ -48,7 +60,17 @@ export default function App() {
         <main className="flex-1">
           {route.kind === 'qr' && (
             <ServiceDispatcher
+              mode="qr"
               token={route.token}
+              serviceCode="car"
+              onSessionCreated={navigateToTempSession}
+              onNavigateHome={navigateHome}
+            />
+          )}
+          {route.kind === 'view_session' && (
+            <ServiceDispatcher
+              mode="view_session"
+              sessionToken={route.sessionToken}
               serviceCode="car"
               onNavigateHome={navigateHome}
             />

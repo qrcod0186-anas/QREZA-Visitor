@@ -2,6 +2,7 @@ import type {
   CarAlertType,
   CarViewSessionInfo,
   CarVisitorPublicData,
+  CreateCarSessionResult,
   SubmitCarAlertResult,
 } from '../types/visitor';
 
@@ -11,8 +12,6 @@ function parseViewSession(raw: unknown): CarViewSessionInfo | null {
   }
   const rec = raw as Record<string, unknown>;
   if (
-    typeof rec.token !== 'string' ||
-    !rec.token ||
     typeof rec.sessionId !== 'string' ||
     !rec.sessionId ||
     typeof rec.issuedAt !== 'number' ||
@@ -25,7 +24,7 @@ function parseViewSession(raw: unknown): CarViewSessionInfo | null {
     return null;
   }
   return {
-    token: rec.token,
+    ...(typeof rec.token === 'string' && rec.token ? {token: rec.token} : {}),
     sessionId: rec.sessionId,
     issuedAt: rec.issuedAt,
     expiresAt: rec.expiresAt,
@@ -33,15 +32,79 @@ function parseViewSession(raw: unknown): CarViewSessionInfo | null {
   };
 }
 
-export async function resolveCarVisitorPage(
+export async function createCarViewSession(
   token: string,
   signal?: AbortSignal
-): Promise<CarVisitorPublicData> {
+): Promise<CreateCarSessionResult> {
   try {
-    const response = await fetch('/api/public/car/resolve', {
+    const response = await fetch('/api/public/car/session/create', {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({token}),
+      credentials: 'same-origin',
+      referrerPolicy: 'no-referrer',
+      cache: 'no-store',
+      signal,
+    });
+
+    const data = (await response.json().catch(() => null)) as Record<string, unknown> | null;
+
+    if (response.status === 404 || data?.status === 'invalid_or_not_found') {
+      return {status: 'invalid_or_not_found'};
+    }
+
+    if (response.status === 403) {
+      if (data?.status === 'visitor_blocked') {
+        return {status: 'visitor_blocked'};
+      }
+      return {status: 'inactive_or_suspended'};
+    }
+
+    if (
+      !response.ok ||
+      !data ||
+      data.status !== 'session_created' ||
+      typeof data.sessionToken !== 'string' ||
+      !data.sessionToken ||
+      typeof data.redirectPath !== 'string' ||
+      typeof data.sessionId !== 'string' ||
+      typeof data.issuedAt !== 'number' ||
+      typeof data.expiresAt !== 'number' ||
+      typeof data.serverNow !== 'number'
+    ) {
+      return {status: 'server_unavailable'};
+    }
+
+    return {
+      status: 'session_created',
+      sessionToken: data.sessionToken,
+      redirectPath: data.redirectPath,
+      sessionId: data.sessionId,
+      issuedAt: data.issuedAt,
+      expiresAt: data.expiresAt,
+      serverNow: data.serverNow,
+    };
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      throw err;
+    }
+    return {status: 'server_unavailable'};
+  }
+}
+
+export async function resolveCarViewSession(
+  sessionToken: string,
+  signal?: AbortSignal
+): Promise<CarVisitorPublicData> {
+  if (!sessionToken || sessionToken.trim().length < 32) {
+    return {status: 'session_expired'};
+  }
+
+  try {
+    const response = await fetch('/api/public/car/session/view', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({sessionToken}),
       credentials: 'same-origin',
       referrerPolicy: 'no-referrer',
       cache: 'no-store',
@@ -100,31 +163,114 @@ export async function resolveCarVisitorPage(
   }
 }
 
+export async function resolveCarVisitorPage(
+  token: string,
+  signal?: AbortSignal
+): Promise<CarVisitorPublicData> {
+  try {
+    const response = await fetch('/api/public/car/resolve', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({token}),
+      credentials: 'same-origin',
+      referrerPolicy: 'no-referrer',
+      cache: 'no-store',
+      signal,
+    });
+
+    const data = (await response.json().catch(() => null)) as CarVisitorPublicData | null;
+
+    if (response.status === 410 || data?.status === 'session_expired') {
+      return {status: 'session_expired'};
+    }
+
+    if (response.status === 404 || data?.status === 'invalid_or_not_found') {
+      return {status: 'invalid_or_not_found'};
+    }
+
+    if (response.status === 403) {
+      if (data?.status === 'visitor_blocked') {
+        return {status: 'visitor_blocked'};
+      }
+      return {status: 'inactive_or_suspended'};
+    }
+
+    if (!response.ok || !data || data.status !== 'valid') {
+      return {status: 'server_unavailable'};
+    }
+
+    const viewSession = parseViewSession(data.viewSession);
+    if (!viewSession || !viewSession.token) {
+      return {status: 'server_unavailable'};
+    }
+
+    if (viewSession.serverNow >= viewSession.expiresAt) {
+      return {status: 'session_expired'};
+    }
+
+    return {
+      status: 'valid',
+      service: 'car',
+      ownerDisplayName: data.ownerDisplayName ?? null,
+      vehicle: data.vehicle ?? null,
+      contact: {
+        phoneAllowed: Boolean(data.contact?.phoneAllowed && data.contact?.phoneE164),
+        phoneE164:
+          data.contact?.phoneAllowed && data.contact?.phoneE164
+            ? data.contact.phoneE164
+            : null,
+      },
+      viewSession,
+    };
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      throw err;
+    }
+    return {status: 'server_unavailable'};
+  }
+}
+
 export async function submitCarVisitorAlert(params: {
-  token: string;
+  sessionToken?: string;
+  token?: string;
   visitorKey: string;
-  viewSessionToken: string;
+  viewSessionToken?: string;
   alertType: CarAlertType;
   details: string;
   turnstileToken: string;
   signal?: AbortSignal;
 }): Promise<SubmitCarAlertResult> {
-  if (!params.viewSessionToken) {
+  const hasSessionToken = Boolean(params.sessionToken && params.sessionToken.trim());
+  const hasLegacySession = Boolean(
+    params.viewSessionToken && params.viewSessionToken.trim() && params.token && params.token.trim()
+  );
+
+  if (!hasSessionToken && !hasLegacySession) {
     return {status: 'session_expired'};
   }
 
-  try {
-    const response = await fetch('/api/public/car/alert', {
-      method: 'POST',
-      headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({
+  const requestBody = hasSessionToken
+    ? {
+        sessionToken: params.sessionToken,
+        visitorKey: params.visitorKey,
+        alertType: params.alertType,
+        details: params.alertType === 'other' ? params.details.trim() : '',
+        turnstileToken: params.turnstileToken,
+      }
+    : {
         token: params.token,
         visitorKey: params.visitorKey,
         viewSessionToken: params.viewSessionToken,
         alertType: params.alertType,
         details: params.alertType === 'other' ? params.details.trim() : '',
         turnstileToken: params.turnstileToken,
-      }),
+      };
+
+  try {
+    const response = await fetch('/api/public/car/alert', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify(requestBody),
       credentials: 'same-origin',
       referrerPolicy: 'no-referrer',
       cache: 'no-store',
@@ -172,18 +318,24 @@ export async function submitCarVisitorAlert(params: {
 }
 
 export async function invalidateCarViewSession(
-  token: string,
-  viewSessionToken?: string | null,
+  sessionTokenOrLegacyToken: string,
+  legacyViewSessionToken?: string | null,
   keepalive = true
 ): Promise<void> {
   try {
+    const bodyPayload = legacyViewSessionToken
+      ? {
+          token: sessionTokenOrLegacyToken,
+          viewSessionToken: legacyViewSessionToken,
+        }
+      : {
+          sessionToken: sessionTokenOrLegacyToken,
+        };
+
     await fetch('/api/public/car/session-invalidate', {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({
-        token,
-        ...(viewSessionToken ? {viewSessionToken} : {}),
-      }),
+      body: JSON.stringify(bodyPayload),
       credentials: 'same-origin',
       referrerPolicy: 'no-referrer',
       cache: 'no-store',

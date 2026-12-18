@@ -20,7 +20,7 @@ import {useCallback, useEffect, useId, useRef, useState} from 'react';
 import {TurnstileWidget} from '../../components/TurnstileWidget';
 import {
   invalidateCarViewSession,
-  resolveCarVisitorPage,
+  resolveCarViewSession,
   submitCarVisitorAlert,
 } from '../../lib/carServiceApi';
 import {getOrCreateVisitorKey} from '../../lib/visitorIdentity';
@@ -35,7 +35,7 @@ import {CarHeroArtwork} from './CarHeroArtwork';
 import {CarVisitorErrorState, CarVisitorLoadingState} from './CarVisitorStates';
 
 interface CarVisitorPageProps {
-  token: string;
+  sessionToken: string;
   onNavigateHome?: (options?: {expiredNotice?: boolean}) => void;
 }
 
@@ -90,13 +90,13 @@ const OTHER_QUICK_CHIPS: readonly string[] = [
 
 const MAX_OTHER_DETAILS_LENGTH = 1000;
 
-export function CarVisitorPage({token, onNavigateHome}: CarVisitorPageProps) {
+export function CarVisitorPage({sessionToken, onNavigateHome}: CarVisitorPageProps) {
   const [pageStatus, setPageStatus] = useState<VisitorPageStatus>('loading');
   const [publicData, setPublicData] = useState<CarVisitorPublicData | null>(null);
   const [reloadNonce, setReloadNonce] = useState(0);
   const [remainingSeconds, setRemainingSeconds] = useState<number | null>(null);
 
-  // Alert workflow state — strictly scoped and reset per token
+  // Alert workflow state — strictly scoped and reset per sessionToken
   const [selectedCardId, setSelectedCardId] = useState<DesignCardId | null>(null);
   const [selectedAlert, setSelectedAlert] = useState<CarAlertType | null>(null);
   const [otherDetails, setOtherDetails] = useState('');
@@ -108,7 +108,7 @@ export function CarVisitorPage({token, onNavigateHome}: CarVisitorPageProps) {
   const activeRequestIdRef = useRef(0);
   const isSubmittingRef = useRef(false);
   const isExpiredRef = useRef(false);
-  const viewSessionTokenRef = useRef<string | null>(null);
+  const sessionActiveRef = useRef(false);
   const monotonicDeadlineRef = useRef<number | null>(null);
   const resolveAbortRef = useRef<AbortController | null>(null);
   const alertAbortRef = useRef<AbortController | null>(null);
@@ -121,6 +121,7 @@ export function CarVisitorPage({token, onNavigateHome}: CarVisitorPageProps) {
         return;
       }
       isExpiredRef.current = true;
+      sessionActiveRef.current = false;
       activeRequestIdRef.current += 1;
 
       resolveAbortRef.current?.abort();
@@ -128,8 +129,6 @@ export function CarVisitorPage({token, onNavigateHome}: CarVisitorPageProps) {
       alertAbortRef.current?.abort();
       alertAbortRef.current = null;
 
-      const sessionTokenToRevoke = viewSessionTokenRef.current;
-      viewSessionTokenRef.current = null;
       monotonicDeadlineRef.current = null;
       isSubmittingRef.current = false;
 
@@ -144,18 +143,18 @@ export function CarVisitorPage({token, onNavigateHome}: CarVisitorPageProps) {
       setPageStatus('session_expired');
 
       if (shouldInvalidateServer) {
-        void invalidateCarViewSession(token, sessionTokenToRevoke, true);
+        void invalidateCarViewSession(sessionToken, undefined, true);
       }
     },
-    [token]
+    [sessionToken]
   );
 
   const loadVisitorCard = useCallback(
-    (activeToken: string, signal: AbortSignal) => {
+    (activeSessionToken: string, signal: AbortSignal) => {
       const requestId = ++activeRequestIdRef.current;
 
       isExpiredRef.current = false;
-      viewSessionTokenRef.current = null;
+      sessionActiveRef.current = false;
       monotonicDeadlineRef.current = null;
       isSubmittingRef.current = false;
 
@@ -169,7 +168,7 @@ export function CarVisitorPage({token, onNavigateHome}: CarVisitorPageProps) {
       setSubmissionStatus('idle');
       setTurnstileToken(null);
 
-      resolveCarVisitorPage(activeToken, signal)
+      resolveCarViewSession(activeSessionToken, signal)
         .then((result) => {
           if (signal.aborted || activeRequestIdRef.current !== requestId) {
             return;
@@ -183,7 +182,7 @@ export function CarVisitorPage({token, onNavigateHome}: CarVisitorPageProps) {
               expireSession(true);
               return;
             }
-            viewSessionTokenRef.current = result.viewSession.token;
+            sessionActiveRef.current = true;
             monotonicDeadlineRef.current = performance.now() + serverRemainingMs;
             setRemainingSeconds(Math.ceil(serverRemainingMs / 1000));
             setPublicData(result);
@@ -191,7 +190,7 @@ export function CarVisitorPage({token, onNavigateHome}: CarVisitorPageProps) {
           } else if (result.status === 'session_expired') {
             expireSession(false);
           } else {
-            viewSessionTokenRef.current = null;
+            sessionActiveRef.current = false;
             monotonicDeadlineRef.current = null;
             setPublicData(null);
             setRemainingSeconds(null);
@@ -203,7 +202,7 @@ export function CarVisitorPage({token, onNavigateHome}: CarVisitorPageProps) {
             return;
           }
           if (activeRequestIdRef.current === requestId) {
-            viewSessionTokenRef.current = null;
+            sessionActiveRef.current = false;
             monotonicDeadlineRef.current = null;
             setPublicData(null);
             setRemainingSeconds(null);
@@ -217,14 +216,14 @@ export function CarVisitorPage({token, onNavigateHome}: CarVisitorPageProps) {
   useEffect(() => {
     const controller = new AbortController();
     resolveAbortRef.current = controller;
-    loadVisitorCard(token, controller.signal);
+    loadVisitorCard(sessionToken, controller.signal);
     return () => {
       controller.abort();
       if (resolveAbortRef.current === controller) {
         resolveAbortRef.current = null;
       }
     };
-  }, [token, reloadNonce, loadVisitorCard]);
+  }, [sessionToken, reloadNonce, loadVisitorCard]);
 
   // Enforce 120s monotonic expiry continuously and on tab/window resume
   useEffect(() => {
@@ -294,7 +293,7 @@ export function CarVisitorPage({token, onNavigateHome}: CarVisitorPageProps) {
     return () => {
       resolveAbortRef.current?.abort();
       alertAbortRef.current?.abort();
-      viewSessionTokenRef.current = null;
+      sessionActiveRef.current = false;
       monotonicDeadlineRef.current = null;
     };
   }, []);
@@ -420,12 +419,11 @@ export function CarVisitorPage({token, onNavigateHome}: CarVisitorPageProps) {
     }
 
     const deadline = monotonicDeadlineRef.current;
-    const activeViewSessionToken = viewSessionTokenRef.current;
     if (
       isExpiredRef.current ||
+      !sessionActiveRef.current ||
       deadline === null ||
-      performance.now() >= deadline ||
-      !activeViewSessionToken
+      performance.now() >= deadline
     ) {
       expireSession(true);
       return;
@@ -460,9 +458,8 @@ export function CarVisitorPage({token, onNavigateHome}: CarVisitorPageProps) {
     try {
       const visitorKey = getOrCreateVisitorKey();
       const outcome = await submitCarVisitorAlert({
-        token,
+        sessionToken,
         visitorKey,
-        viewSessionToken: activeViewSessionToken,
         alertType: selectedAlert,
         details: selectedAlert === 'other' ? trimmedOtherDetails : '',
         turnstileToken,

@@ -9,6 +9,14 @@ import {
   onRequestPost as resolvePost,
 } from './functions/api/public/car/resolve';
 import {
+  onRequestOptions as sessionCreateOptions,
+  onRequestPost as sessionCreatePost,
+} from './functions/api/public/car/session/create';
+import {
+  onRequestOptions as sessionViewOptions,
+  onRequestPost as sessionViewPost,
+} from './functions/api/public/car/session/view';
+import {
   onRequestOptions as alertOptions,
   onRequestPost as alertPost,
 } from './functions/api/public/car/alert';
@@ -26,7 +34,7 @@ function pagesFunctionsDevBridge(cfEnv: CfEnv): Plugin {
         const rawUrl = req.url || '/';
         const pathname = rawUrl.split('?')[0];
 
-        if (pathname.startsWith('/q/')) {
+        if (pathname.startsWith('/q/') || pathname.startsWith('/v/')) {
           res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
           res.setHeader('Pragma', 'no-cache');
           res.setHeader('Expires', '0');
@@ -34,6 +42,8 @@ function pagesFunctionsDevBridge(cfEnv: CfEnv): Plugin {
 
         if (
           pathname !== '/api/public/car/resolve' &&
+          pathname !== '/api/public/car/session/create' &&
+          pathname !== '/api/public/car/session/view' &&
           pathname !== '/api/public/car/alert' &&
           pathname !== '/api/public/car/session-invalidate'
         ) {
@@ -82,6 +92,22 @@ function pagesFunctionsDevBridge(cfEnv: CfEnv): Plugin {
           } else {
             webResponse = new Response(null, {status: 405});
           }
+        } else if (pathname === '/api/public/car/session/create') {
+          if (method === 'OPTIONS') {
+            webResponse = await sessionCreateOptions({request: webRequest, env: cfEnv});
+          } else if (method === 'POST') {
+            webResponse = await sessionCreatePost({request: webRequest, env: cfEnv});
+          } else {
+            webResponse = new Response(null, {status: 405});
+          }
+        } else if (pathname === '/api/public/car/session/view') {
+          if (method === 'OPTIONS') {
+            webResponse = await sessionViewOptions({request: webRequest, env: cfEnv});
+          } else if (method === 'POST') {
+            webResponse = await sessionViewPost({request: webRequest, env: cfEnv});
+          } else {
+            webResponse = new Response(null, {status: 405});
+          }
         } else if (pathname === '/api/public/car/alert') {
           if (method === 'OPTIONS') {
             webResponse = await alertOptions({request: webRequest, env: cfEnv});
@@ -120,6 +146,17 @@ export default defineConfig(({mode}) => {
     SUPABASE_SUBMIT_ALERT_FUNCTION_URL:
       process.env.SUPABASE_SUBMIT_ALERT_FUNCTION_URL ||
       loaded.SUPABASE_SUBMIT_ALERT_FUNCTION_URL,
+    SUPABASE_CAR_SESSIONS_ENABLED:
+      process.env.SUPABASE_CAR_SESSIONS_ENABLED || loaded.SUPABASE_CAR_SESSIONS_ENABLED,
+    SUPABASE_CREATE_CAR_SESSION_FUNCTION_URL:
+      process.env.SUPABASE_CREATE_CAR_SESSION_FUNCTION_URL ||
+      loaded.SUPABASE_CREATE_CAR_SESSION_FUNCTION_URL,
+    SUPABASE_GET_CAR_SESSION_FUNCTION_URL:
+      process.env.SUPABASE_GET_CAR_SESSION_FUNCTION_URL ||
+      loaded.SUPABASE_GET_CAR_SESSION_FUNCTION_URL,
+    SUPABASE_INVALIDATE_CAR_SESSION_FUNCTION_URL:
+      process.env.SUPABASE_INVALIDATE_CAR_SESSION_FUNCTION_URL ||
+      loaded.SUPABASE_INVALIDATE_CAR_SESSION_FUNCTION_URL,
     SUPABASE_ANON_KEY: process.env.SUPABASE_ANON_KEY || loaded.SUPABASE_ANON_KEY,
     TURNSTILE_SECRET_KEY:
       process.env.TURNSTILE_SECRET_KEY || loaded.TURNSTILE_SECRET_KEY,

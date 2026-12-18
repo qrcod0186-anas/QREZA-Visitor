@@ -9,6 +9,11 @@
   Pragma: no-cache
   Expires: 0
 
+/v/*
+  Cache-Control: no-store, no-cache, must-revalidate, private
+  Pragma: no-cache
+  Expires: 0
+
 /api/*
   Cache-Control: no-store, no-cache, must-revalidate, private
   Pragma: no-cache

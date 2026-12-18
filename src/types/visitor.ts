@@ -50,12 +50,30 @@ export interface CarContactPublicInfo {
 }
 
 export interface CarViewSessionInfo {
-  token: string;
+  token?: string;
   sessionId: string;
   issuedAt: number;
   expiresAt: number;
   serverNow: number;
 }
+
+export type CreateCarSessionResult =
+  | {
+      status: 'session_created';
+      sessionToken: string;
+      redirectPath: string;
+      sessionId: string;
+      issuedAt: number;
+      expiresAt: number;
+      serverNow: number;
+    }
+  | {
+      status:
+        | 'invalid_or_not_found'
+        | 'inactive_or_suspended'
+        | 'visitor_blocked'
+        | 'server_unavailable';
+    };
 
 export interface CarVisitorPublicData {
   status: Exclude<VisitorPageStatus, 'loading'>;
@@ -75,4 +93,5 @@ export interface CarAlertOption {
 export type VisitorRouteMatch =
   | {kind: 'home'}
   | {kind: 'qr'; token: string}
+  | {kind: 'view_session'; sessionToken: string}
   | {kind: 'not_found'};

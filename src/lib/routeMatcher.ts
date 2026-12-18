@@ -19,5 +19,17 @@ export function matchVisitorRoute(pathname: string): VisitorRouteMatch {
     }
   }
 
+  const viewMatch = /^\/v\/([^/]+)$/.exec(normalized);
+  if (viewMatch && viewMatch[1]) {
+    try {
+      const decoded = decodeURIComponent(viewMatch[1]).trim();
+      if (decoded.length > 0) {
+        return {kind: 'view_session', sessionToken: decoded};
+      }
+    } catch {
+      return {kind: 'not_found'};
+    }
+  }
+
   return {kind: 'not_found'};
 }

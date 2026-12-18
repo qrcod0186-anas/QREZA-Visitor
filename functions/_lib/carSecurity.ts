@@ -2,6 +2,10 @@ export interface CfEnv {
   SUPABASE_URL?: string;
   SUPABASE_CAR_PAGE_FUNCTION_URL?: string;
   SUPABASE_SUBMIT_ALERT_FUNCTION_URL?: string;
+  SUPABASE_CAR_SESSIONS_ENABLED?: string;
+  SUPABASE_CREATE_CAR_SESSION_FUNCTION_URL?: string;
+  SUPABASE_GET_CAR_SESSION_FUNCTION_URL?: string;
+  SUPABASE_INVALIDATE_CAR_SESSION_FUNCTION_URL?: string;
   SUPABASE_ANON_KEY?: string;
   TURNSTILE_SECRET_KEY?: string;
   CAR_VIEW_SESSION_SECRET?: string;
@@ -15,6 +19,7 @@ export interface CfPagesContext {
 }
 
 export const OPAQUE_TOKEN_REGEX = /^[A-Za-z0-9_-]{16,256}$/;
+export const SESSION_TOKEN_REGEX = /^[A-Za-z0-9_-]{32,128}$/;
 export const VISITOR_KEY_REGEX = /^[A-Za-z0-9_-]{32,128}$/;
 export const MAX_API_BODY_BYTES = 16 * 1024;
 
