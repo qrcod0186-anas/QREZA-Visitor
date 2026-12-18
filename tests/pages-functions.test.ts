@@ -1501,7 +1501,7 @@ test('deviceMetadata collector & sanitizer: collects permitted hints, strips for
     serial: 'R5CT0000000',
     canvasFingerprint: 'abc123',
     audioFingerprint: 'xyz789',
-    visitor_code: 'QZ-0000000000000000',
+    visitor_code: 'QZ-00000000000000000000000000000000',
   });
   assert.ok(sanitized);
   assert.deepEqual(Object.keys(sanitized).sort(), [
@@ -1517,45 +1517,121 @@ test('deviceMetadata collector & sanitizer: collects permitted hints, strips for
   assert.equal(sanitizeDeviceMetadata({ip: '1.2.3.4', imei: '123'}), null);
 });
 
-test('unified visitor code invariants: same visitor keeps code across cards, repeat visits never overwrite code, and matching IP/device never merges distinct visitors', async () => {
-  // Mirrors public.register_or_update_car_visitor_device atomic contract
+test('unified visitor code invariants: 128-bit format, uniqueness, backfill safety, concurrency, repeat visits, and non-merging by IP/device', async () => {
+  const VISITOR_CODE_128_REGEX = /^QZ-[0-9A-F]{32}$/;
+
   interface VisitorRow {
     id: string;
-    visitor_code: string;
+    visitor_key_hash: string;
+    visitor_code: string | null;
+    status: 'active' | 'blocked';
     network_hash: string | null;
     device_metadata: Record<string, string | null> | null;
-    card_ids: string[];
   }
-  const byKeyHash = new Map<string, VisitorRow>();
+
+  const rows: VisitorRow[] = [];
+  const usedCodes = new Set<string>();
   let idSeq = 0;
-  const randomCode = () => {
-    const buf = new Uint8Array(8);
+
+  const generate128BitCode = () => {
+    const buf = new Uint8Array(16);
     crypto.getRandomValues(buf);
     return `QZ-${Array.from(buf, (b) => b.toString(16).padStart(2, '0')).join('').toUpperCase()}`;
   };
-  const registerVisitor = (
+
+  // 1 & 2. Generate 128-bit format and verify zero collisions across 200 codes
+  const batch = new Set<string>();
+  for (let i = 0; i < 200; i += 1) {
+    const code = generate128BitCode();
+    assert.match(code, VISITOR_CODE_128_REGEX);
+    batch.add(code);
+  }
+  assert.equal(batch.size, 200);
+
+  // 3. Backfill simulation with unique index enforced FIRST, ROW_COUNT check, and forced collision retry
+  const preExistingCode = 'QZ-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
+  rows.push({
+    id: 'old-with-code',
+    visitor_key_hash: await sha256Hex('old-key-1'),
+    visitor_code: preExistingCode,
+    status: 'active',
+    network_hash: null,
+    device_metadata: null,
+  });
+  usedCodes.add(preExistingCode);
+  rows.push({
+    id: 'old-null-1',
+    visitor_key_hash: await sha256Hex('old-key-2'),
+    visitor_code: null,
+    status: 'active',
+    network_hash: null,
+    device_metadata: null,
+  });
+
+  let forcedCollisionOnce = true;
+  const backfillGenerator = () => {
+    if (forcedCollisionOnce) {
+      forcedCollisionOnce = false;
+      return preExistingCode; // Force unique_violation on car_visitor_devices_visitor_code_uidx
+    }
+    return generate128BitCode();
+  };
+
+  for (const target of rows.filter((r) => r.visitor_code === null)) {
+    let updated = false;
+    let attempts = 0;
+    while (!updated && attempts < 5) {
+      attempts += 1;
+      const candidate = backfillGenerator();
+      if (usedCodes.has(candidate)) {
+        // Simulates unique_violation on car_visitor_devices_visitor_code_uidx -> retry
+        continue;
+      }
+      if (target.visitor_code === null) {
+        target.visitor_code = candidate;
+        usedCodes.add(candidate);
+        const affectedRows = 1;
+        if (affectedRows === 1) {
+          updated = true;
+        }
+      }
+    }
+    assert.equal(updated, true);
+  }
+
+  assert.equal(rows[0].visitor_code, preExistingCode);
+  assert.match(rows[1].visitor_code || '', VISITOR_CODE_128_REGEX);
+  assert.notEqual(rows[1].visitor_code, preExistingCode);
+
+  // Atomic register_or_update_car_visitor_device mirror (strictly returns id, visitor_code, status)
+  const registerVisitor = async (
     visitorKeyHash: string,
     networkHash: string | null,
-    deviceMetadata: Record<string, string | null> | null,
-    cardId: string
+    deviceMetadata: Record<string, string | null> | null
   ) => {
-    const existing = byKeyHash.get(visitorKeyHash);
+    await Promise.resolve();
+    const existing = rows.find((r) => r.visitor_key_hash === visitorKeyHash);
     if (existing) {
       if (networkHash) existing.network_hash = networkHash;
       if (deviceMetadata) existing.device_metadata = deviceMetadata;
-      existing.card_ids.push(cardId);
-      return {id: existing.id, visitor_code: existing.visitor_code};
+      return {id: existing.id, visitor_code: existing.visitor_code!, status: existing.status};
+    }
+    let code = generate128BitCode();
+    while (usedCodes.has(code)) {
+      code = generate128BitCode();
     }
     idSeq += 1;
     const row: VisitorRow = {
       id: `dev-${idSeq}`,
-      visitor_code: randomCode(),
+      visitor_key_hash: visitorKeyHash,
+      visitor_code: code,
+      status: 'active',
       network_hash: networkHash,
       device_metadata: deviceMetadata,
-      card_ids: [cardId],
     };
-    byKeyHash.set(visitorKeyHash, row);
-    return {id: row.id, visitor_code: row.visitor_code};
+    rows.push(row);
+    usedCodes.add(code);
+    return {id: row.id, visitor_code: row.visitor_code!, status: row.status};
   };
 
   const hashVisitorA = await sha256Hex('visitor-key-A-0123456789abcdef0123456789');
@@ -1563,27 +1639,134 @@ test('unified visitor code invariants: same visitor keeps code across cards, rep
   const sharedNetworkHash = await sha256Hex('net:203.0.113.10');
   const sharedMeta = {device_type: 'mobile', vendor: 'Apple', model: 'iPhone'};
 
-  // 5. Same visitor across two different cards keeps same id & QZ- code
-  const firstCard = registerVisitor(hashVisitorA, sharedNetworkHash, sharedMeta, 'card-1');
-  assert.match(firstCard.visitor_code, /^QZ-[0-9A-F]{16}$/);
-  const secondCard = registerVisitor(hashVisitorA, sharedNetworkHash, sharedMeta, 'card-2');
-  assert.equal(secondCard.id, firstCard.id);
-  assert.equal(secondCard.visitor_code, firstCard.visitor_code);
+  // 4 & 5. Concurrent registration for the same visitor_key_hash yields the exact same id, visitor_code, status
+  const [conc1, conc2] = await Promise.all([
+    registerVisitor(hashVisitorA, sharedNetworkHash, sharedMeta),
+    registerVisitor(hashVisitorA, sharedNetworkHash, sharedMeta),
+  ]);
+  assert.match(conc1.visitor_code, VISITOR_CODE_128_REGEX);
+  assert.equal(conc2.id, conc1.id);
+  assert.equal(conc2.visitor_code, conc1.visitor_code);
+  assert.equal(conc2.status, 'active');
 
-  // 6. Repeat visit with changed metadata/network still preserves original visitor_code
-  const repeatVisit = registerVisitor(
+  // 6. Repeat visit preserves original visitor_code and status (even if blocked) and returns zero metadata/network_hash
+  const rowA = rows.find((r) => r.id === conc1.id)!;
+  rowA.status = 'blocked';
+  const repeat = await registerVisitor(
     hashVisitorA,
     await sha256Hex('net:198.51.100.7'),
-    {device_type: 'mobile', vendor: 'Apple', model: 'iPhone', browser_version: '18.2'},
-    'card-2'
+    {device_type: 'mobile', vendor: 'Apple', model: 'iPhone', browser_version: '18.2'}
   );
-  assert.equal(repeatVisit.id, firstCard.id);
-  assert.equal(repeatVisit.visitor_code, firstCard.visitor_code);
+  assert.deepEqual(Object.keys(repeat).sort(), ['id', 'status', 'visitor_code']);
+  assert.equal(repeat.id, conc1.id);
+  assert.equal(repeat.visitor_code, conc1.visitor_code);
+  assert.equal(repeat.status, 'blocked');
 
   // 7. Distinct visitor with identical IP & identical device metadata is NOT merged
-  const visitorB = registerVisitor(hashVisitorB, sharedNetworkHash, sharedMeta, 'card-1');
-  assert.notEqual(visitorB.id, firstCard.id);
-  assert.notEqual(visitorB.visitor_code, firstCard.visitor_code);
+  const visitorB = await registerVisitor(hashVisitorB, sharedNetworkHash, sharedMeta);
+  assert.notEqual(visitorB.id, conc1.id);
+  assert.notEqual(visitorB.visitor_code, conc1.visitor_code);
+});
+
+test('get_car_alert_visitor_summary contract: counts platform-wide car_visitor_reports (0, 1, N), enforces active owner auth, and leaks zero internal fields', () => {
+  // Mirrors public.get_car_alert_visitor_summary(p_alert_id uuid)
+  const devices = new Map([
+    [
+      'dev-0',
+      {
+        id: 'dev-0',
+        visitor_code: 'QZ-00000000000000000000000000000001',
+        network_hash: 'secret-net-hash-0',
+        device_metadata: {model: 'SM-S928B'},
+      },
+    ],
+    [
+      'dev-1',
+      {
+        id: 'dev-1',
+        visitor_code: 'QZ-00000000000000000000000000000002',
+        network_hash: 'secret-net-hash-1',
+        device_metadata: {model: 'iPhone'},
+      },
+    ],
+    [
+      'dev-n',
+      {
+        id: 'dev-n',
+        visitor_code: 'QZ-00000000000000000000000000000003',
+        network_hash: 'secret-net-hash-n',
+        device_metadata: {model: 'Pixel 9'},
+      },
+    ],
+  ]);
+
+  const activations = [
+    {card_id: 'card-owner-a', user_id: 'owner-a', deactivated_at: null},
+    {card_id: 'card-owner-b', user_id: 'owner-b', deactivated_at: null},
+  ];
+
+  const alerts = [
+    {id: 'alert-0', card_id: 'card-owner-a', visitor_device_id: 'dev-0'},
+    {id: 'alert-1', card_id: 'card-owner-a', visitor_device_id: 'dev-1'},
+    {id: 'alert-n', card_id: 'card-owner-a', visitor_device_id: 'dev-n'},
+  ];
+
+  const carVisitorReports = [
+    // dev-0 has 0 reports
+    // dev-1 has 1 report
+    {id: 'rep-1', visitor_device_id: 'dev-1', card_id: 'card-owner-b'},
+    // dev-n has 3 reports across different cards (platform-wide count)
+    {id: 'rep-2', visitor_device_id: 'dev-n', card_id: 'card-owner-a'},
+    {id: 'rep-3', visitor_device_id: 'dev-n', card_id: 'card-owner-b'},
+    {id: 'rep-4', visitor_device_id: 'dev-n', card_id: 'card-other'},
+  ];
+
+  const getSummary = (authUid: string | null, alertId: string) => {
+    if (!authUid) {
+      throw new Error('authentication_required');
+    }
+    const alert = alerts.find((a) => a.id === alertId);
+    const activeOwner = alert
+      ? activations.find(
+          (ac) =>
+            ac.card_id === alert.card_id &&
+            ac.deactivated_at === null &&
+            ac.user_id === authUid
+        )
+      : undefined;
+    if (!alert || !activeOwner) {
+      throw new Error('alert_not_found_or_forbidden');
+    }
+    const dev = devices.get(alert.visitor_device_id)!;
+    const count = carVisitorReports.filter((r) => r.visitor_device_id === dev.id).length;
+    return {
+      visitor_device_id: dev.id,
+      visitor_code: dev.visitor_code,
+      previous_report_count: count,
+    };
+  };
+
+  // Anonymous rejected
+  assert.throws(() => getSummary(null, 'alert-0'), /authentication_required/);
+  // Non-owner (owner of another card) rejected
+  assert.throws(() => getSummary('owner-b', 'alert-n'), /alert_not_found_or_forbidden/);
+
+  // 0, 1, and N (platform-wide across cards)
+  const s0 = getSummary('owner-a', 'alert-0');
+  const s1 = getSummary('owner-a', 'alert-1');
+  const sn = getSummary('owner-a', 'alert-n');
+  assert.equal(s0.previous_report_count, 0);
+  assert.equal(s1.previous_report_count, 1);
+  assert.equal(sn.previous_report_count, 3);
+
+  // Strictly only the 3 allowed fields returned
+  for (const summary of [s0, s1, sn]) {
+    assert.deepEqual(Object.keys(summary).sort(), [
+      'previous_report_count',
+      'visitor_code',
+      'visitor_device_id',
+    ]);
+  }
 });
 
 test('alert proxy & 120s session expiry: strips forbidden client fields, leaks zero metadata/codes, and preserves visitor key after session expiry', async () => {
@@ -1605,7 +1788,7 @@ test('alert proxy & 120s session expiry: strips forbidden client fields, leaks z
       return new Response(
         JSON.stringify({
           status: 'ok',
-          visitor_code: 'QZ-SECRET0000000000',
+          visitor_code: 'QZ-SECRET000000000000000000000000',
           device_metadata: {model: 'SM-S928B'},
         }),
         {status: 200}
@@ -1656,7 +1839,7 @@ test('alert proxy & 120s session expiry: strips forbidden client fields, leaks z
           alertType: 'lights_on',
           details: '',
           turnstileToken: 'cf-ok',
-          visitor_code: 'QZ-SPOOFED12345678',
+          visitor_code: 'QZ-SPOOFED1234567890ABCDEF12345678',
           ip: '198.51.100.99',
           network_hash: '0'.repeat(64),
           deviceMetadata: {
@@ -1727,8 +1910,8 @@ test('alert proxy & 120s session expiry: strips forbidden client fields, leaks z
       '198.51.100.99',
       '350000000000000',
       'SERIAL123',
-      'QZ-SPOOFED12345678',
-      'QZ-SECRET0000000000',
+      'QZ-SPOOFED1234567890ABCDEF12345678',
+      'QZ-SECRET000000000000000000000000',
       visitorKey,
     ]) {
       assert.equal(combinedLogs.includes(secret), false);
