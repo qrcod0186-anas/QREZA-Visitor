@@ -60,8 +60,7 @@ function sanitizeCarAlertOptions(raw: unknown): CarAlertOption[] {
 }
 
 // Fetches ONLY active alert types from car_alert_types that are enabled for this cardId
-// in car_card_alert_type_preferences.
-// NOTE: Confirm exact column names on live Supabase DEV before deploying:
+// in car_card_alert_type_preferences, using confirmed DEV columns:
 //   - public.car_alert_types: alert_type_key, title_ar, helper_ar, is_active, sort_order
 //   - public.car_card_alert_type_preferences: card_id, alert_type_key, is_enabled
 async function fetchAllowedCardAlertTypes(
@@ -83,7 +82,7 @@ async function fetchAllowedCardAlertTypes(
     const [typesRes, prefsRes] = await Promise.all([
       admin
         .from("car_alert_types")
-        .select("alert_type_key,title_ar,helper_ar,sort_order")
+        .select("alert_type_key,title_ar,helper_ar,is_active,sort_order")
         .eq("is_active", true)
         .order("sort_order", { ascending: true }),
       admin
@@ -93,7 +92,12 @@ async function fetchAllowedCardAlertTypes(
         .eq("is_enabled", true),
     ]);
 
-    if (typesRes.error || prefsRes.error || !Array.isArray(typesRes.data) || !Array.isArray(prefsRes.data)) {
+    if (
+      typesRes.error ||
+      prefsRes.error ||
+      !Array.isArray(typesRes.data) ||
+      !Array.isArray(prefsRes.data)
+    ) {
       return { alertTypes: [], alertTypesError: true };
     }
 
@@ -107,9 +111,24 @@ async function fetchAllowedCardAlertTypes(
       }
     }
 
-    const allowedRaw = (typesRes.data as Array<Record<string, unknown>>).filter(
-      (row) => typeof row.alert_type_key === "string" && enabledKeys.has(row.alert_type_key.trim())
-    );
+    const allowedRaw = (typesRes.data as Array<Record<string, unknown>>)
+      .filter(
+        (row) =>
+          row.is_active === true &&
+          typeof row.alert_type_key === "string" &&
+          enabledKeys.has(row.alert_type_key.trim())
+      )
+      .sort((a, b) => {
+        const oa =
+          typeof a.sort_order === "number" && Number.isFinite(a.sort_order)
+            ? a.sort_order
+            : Number.MAX_SAFE_INTEGER;
+        const ob =
+          typeof b.sort_order === "number" && Number.isFinite(b.sort_order)
+            ? b.sort_order
+            : Number.MAX_SAFE_INTEGER;
+        return oa - ob;
+      });
 
     return {
       alertTypes: sanitizeCarAlertOptions(allowedRaw),

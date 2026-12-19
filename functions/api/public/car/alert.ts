@@ -93,38 +93,37 @@ function mapAlertTypeErrorStatus(
   if (!code) {
     return null;
   }
+  // Exact v7 codes from deployed submit-car-visitor-alert:
+  //   - alert_type_unavailable         -> inactive / unavailable catalog type
+  //   - alert_type_not_allowed_for_card -> disallowed for this card
+  //   - alert_type_lookup_failed       -> DB catalog lookup failure (service unavailable)
+  //   - alert_preference_lookup_failed -> DB card preference lookup failure (service unavailable)
+  //   - other_details_required         -> missing/invalid custom details for 'other'
+  //   - unexpected_custom_details      -> custom details supplied for non-'other' type
   if (
-    code === 'alert_type_inactive' ||
-    code === 'inactive_alert_type' ||
-    code === 'alert_type_not_active' ||
-    code === 'disabled_alert_type' ||
-    code === 'alert_type_disabled_globally'
+    code === 'alert_type_unavailable' ||
+    code === 'alert_type_inactive'
   ) {
     return 'alert_type_inactive';
   }
   if (
-    code === 'alert_type_not_allowed' ||
-    code === 'alert_type_forbidden' ||
-    code === 'alert_type_disabled' ||
-    code === 'alert_type_not_enabled' ||
     code === 'alert_type_not_allowed_for_card' ||
-    code === 'card_alert_type_disabled' ||
-    code === 'alert_type_unavailable' ||
-    code === 'invalid_alert_type' ||
-    code === 'unknown_alert_type' ||
-    code === 'alert_type_not_found'
+    code === 'alert_type_not_allowed'
   ) {
     return 'alert_type_not_allowed';
   }
   if (
-    code === 'alert_types_lookup_failed' ||
     code === 'alert_type_lookup_failed' ||
-    code === 'alert_types_unavailable' ||
-    code === 'alert_type_preference_lookup_failed'
+    code === 'alert_preference_lookup_failed' ||
+    code === 'alert_types_unavailable'
   ) {
     return 'alert_types_unavailable';
   }
-  if (code === 'other_details_required' || code === 'invalid_details') {
+  if (
+    code === 'other_details_required' ||
+    code === 'unexpected_custom_details' ||
+    code === 'invalid_details'
+  ) {
     return 'invalid_details';
   }
   return null;
@@ -442,20 +441,49 @@ export async function onRequestPost(context: CfPagesContext): Promise<Response> 
     }
 
     if (upstream.status === 403) {
+      if (isSecurityFailurePayload(upstreamBody)) {
+        logCarDiagnostic({
+          traceId,
+          endpoint,
+          stage: 'submit_alert_upstream',
+          service: 'supabase_submit_car_visitor_alert',
+          httpStatus: 403,
+          errorType: 'upstream_security_failed',
+        });
+        return jsonResponse({status: 'security_failed'}, 403, headers, traceId);
+      }
       const alertTypeError = mapAlertTypeErrorStatus(upstreamBody);
-      const status = isSecurityFailurePayload(upstreamBody)
-        ? 'security_failed'
-        : alertTypeError ?? 'blocked_visitor';
+      if (alertTypeError === 'alert_types_unavailable') {
+        logCarDiagnostic({
+          traceId,
+          endpoint,
+          stage: 'submit_alert_upstream',
+          service: 'supabase_submit_car_visitor_alert',
+          httpStatus: 503,
+          errorType: 'upstream_http_error',
+        });
+        return jsonResponse({status: 'alert_types_unavailable'}, 503, headers, traceId);
+      }
+      if (alertTypeError) {
+        logCarDiagnostic({
+          traceId,
+          endpoint,
+          stage: 'submit_alert_upstream',
+          service: 'supabase_submit_car_visitor_alert',
+          httpStatus: 403,
+          errorType: 'upstream_card_rejected',
+        });
+        return jsonResponse({status: alertTypeError}, 403, headers, traceId);
+      }
       logCarDiagnostic({
         traceId,
         endpoint,
         stage: 'submit_alert_upstream',
         service: 'supabase_submit_car_visitor_alert',
         httpStatus: 403,
-        errorType:
-          status === 'security_failed' ? 'upstream_security_failed' : 'upstream_card_rejected',
+        errorType: 'upstream_card_rejected',
       });
-      return jsonResponse({status}, 403, headers, traceId);
+      return jsonResponse({status: 'blocked_visitor'}, 403, headers, traceId);
     }
 
     if (upstream.status === 400) {
@@ -463,6 +491,9 @@ export async function onRequestPost(context: CfPagesContext): Promise<Response> 
         return jsonResponse({status: 'security_failed'}, 400, headers, traceId);
       }
       const alertTypeError = mapAlertTypeErrorStatus(upstreamBody);
+      if (alertTypeError === 'alert_types_unavailable') {
+        return jsonResponse({status: 'alert_types_unavailable'}, 503, headers, traceId);
+      }
       if (alertTypeError) {
         return jsonResponse({status: alertTypeError}, 400, headers, traceId);
       }

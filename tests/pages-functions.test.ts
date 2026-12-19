@@ -3633,6 +3633,8 @@ test('LOCAL SIMULATION: dynamic car alert types catalog & card preferences end-t
     prefs: PrefRow[];
     sessionValid?: boolean;
     catalogError?: boolean;
+    globalBlocked?: boolean;
+    cardBlocked?: boolean;
   }) => {
     const queriedTables: string[] = [];
     const mockDb = {
@@ -3689,7 +3691,7 @@ test('LOCAL SIMULATION: dynamic car alert types catalog & card preferences end-t
               return {data: null, error: null};
             }
             if (table === 'car_global_blocked_visitors') {
-              return {data: null, error: null};
+              return {data: opts.globalBlocked ? {id: 'gblk-1'} : null, error: null};
             }
             return {data: null, error: null};
           },
@@ -3717,7 +3719,7 @@ test('LOCAL SIMULATION: dynamic car alert types catalog & card preferences end-t
           };
         }
         if (name === 'check_car_visitor_block') {
-          return {data: {is_blocked: false}, error: null};
+          return {data: {is_blocked: Boolean(opts.cardBlocked)}, error: null};
         }
         if (name === 'invalidate_car_view_session') {
           return {data: true, error: null};
@@ -3859,7 +3861,38 @@ test('LOCAL SIMULATION: dynamic car alert types catalog & card preferences end-t
   assert.equal(expiredView.queriedTables.includes('car_alert_types'), false);
   assert.equal(expiredView.queriedTables.includes('car_card_alert_type_preferences'), false);
 
-  // Scenarios 5, 6, 7, 8b: Sending dynamic, disallowed, inactive, other, and expired alerts via /api/public/car/alert
+  // Scenario 7b: Globally blocked visitor -> 403 visitor_blocked, catalog tables NEVER queried
+  const globalBlockedView = await runSessionView({
+    catalog: baseCatalog,
+    prefs: baseCatalog.map((t) => ({card_id: 'card-dyn-1', alert_type_key: t.alert_type_key, is_enabled: true})),
+    globalBlocked: true,
+  });
+  assert.equal(globalBlockedView.result.status, 'visitor_blocked');
+  assert.equal(globalBlockedView.queriedTables.includes('car_alert_types'), false);
+  assert.equal(globalBlockedView.queriedTables.includes('car_card_alert_type_preferences'), false);
+
+  // Scenario 7c: Card-blocked visitor -> 403 visitor_blocked, catalog tables NEVER queried
+  const cardBlockedView = await runSessionView({
+    catalog: baseCatalog,
+    prefs: baseCatalog.map((t) => ({card_id: 'card-dyn-1', alert_type_key: t.alert_type_key, is_enabled: true})),
+    cardBlocked: true,
+  });
+  assert.equal(cardBlockedView.result.status, 'visitor_blocked');
+  assert.equal(cardBlockedView.queriedTables.includes('car_alert_types'), false);
+  assert.equal(cardBlockedView.queriedTables.includes('car_card_alert_type_preferences'), false);
+
+  // Sort order guarantee: unsorted catalog rows are always returned ordered by sort_order ASC
+  const reversedCatalog = [...baseCatalog].reverse();
+  const sortedView = await runSessionView({
+    catalog: reversedCatalog,
+    prefs: baseCatalog.map((t) => ({card_id: 'card-dyn-1', alert_type_key: t.alert_type_key, is_enabled: true})),
+  });
+  assert.deepEqual(
+    sortedView.result.alertTypes?.map((o) => o.value),
+    ['blocking_road', 'lights_on', 'doors_open', 'vehicle_damaged', 'other']
+  );
+
+  // Scenarios 5, 6, 7, 8b: Sending dynamic, disallowed, inactive, lookup failures, other, and expired alerts via /api/public/car/alert
   const originalFetch = globalThis.fetch;
   const capturedAlertPayloads: Array<Record<string, unknown>> = [];
   let mockUpstreamStatus = 201;
@@ -3902,41 +3935,106 @@ test('LOCAL SIMULATION: dynamic car alert types catalog & card preferences end-t
     assert.equal(capturedAlertPayloads[0]?.turnstile_token, 'cf-ok');
     assert.equal(capturedAlertPayloads[0]?.session_token_hash, sessionHash);
 
-    // Scenario 5a: Disallowed alert type rejected with 403 -> mapped to alert_type_not_allowed (NOT blocked_visitor!)
+    // Scenario 6b: Exact 6 v7 codes from deployed submit-car-visitor-alert — NEVER mapped to blocked_visitor!
+    const v7Cases: Array<{
+      upstreamStatus: number;
+      code: string;
+      expectedHttp: number;
+      expectedStatus: string;
+    }> = [
+      {
+        upstreamStatus: 403,
+        code: 'alert_type_unavailable',
+        expectedHttp: 403,
+        expectedStatus: 'alert_type_inactive',
+      },
+      {
+        upstreamStatus: 403,
+        code: 'alert_type_not_allowed_for_card',
+        expectedHttp: 403,
+        expectedStatus: 'alert_type_not_allowed',
+      },
+      {
+        upstreamStatus: 503,
+        code: 'alert_type_lookup_failed',
+        expectedHttp: 503,
+        expectedStatus: 'alert_types_unavailable',
+      },
+      {
+        upstreamStatus: 503,
+        code: 'alert_preference_lookup_failed',
+        expectedHttp: 503,
+        expectedStatus: 'alert_types_unavailable',
+      },
+      // Even if a lookup failure were returned with 403 or 400, proxy treats it as 503 alert_types_unavailable
+      {
+        upstreamStatus: 403,
+        code: 'alert_type_lookup_failed',
+        expectedHttp: 503,
+        expectedStatus: 'alert_types_unavailable',
+      },
+      {
+        upstreamStatus: 400,
+        code: 'alert_preference_lookup_failed',
+        expectedHttp: 503,
+        expectedStatus: 'alert_types_unavailable',
+      },
+      {
+        upstreamStatus: 400,
+        code: 'other_details_required',
+        expectedHttp: 400,
+        expectedStatus: 'invalid_details',
+      },
+      {
+        upstreamStatus: 400,
+        code: 'unexpected_custom_details',
+        expectedHttp: 400,
+        expectedStatus: 'invalid_details',
+      },
+    ];
+
+    for (const tc of v7Cases) {
+      mockUpstreamStatus = tc.upstreamStatus;
+      mockUpstreamBody = {error: tc.code};
+      const proxyRes = await alertPost({
+        request: new Request('https://qreza.pages.dev/api/public/car/alert', {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json', Origin: 'https://qreza.pages.dev'},
+          body: JSON.stringify({
+            sessionToken,
+            visitorKey,
+            alertType: tc.code === 'other_details_required' ? 'other' : 'flat_tire',
+            details: tc.code === 'other_details_required' ? 'valid text here' : '',
+            turnstileToken: 'cf-ok',
+          }),
+        }),
+        env: {
+          SUPABASE_URL: 'https://example.supabase.co',
+          SUPABASE_ANON_KEY: 'anon-key',
+          SUPABASE_CAR_SESSIONS_ENABLED: 'true',
+          ALLOWED_ORIGINS: 'https://qreza.pages.dev',
+        },
+      });
+      assert.equal(proxyRes.status, tc.expectedHttp, `HTTP mismatch for v7 code ${tc.code}`);
+      assert.deepEqual(
+        await proxyRes.json(),
+        {status: tc.expectedStatus},
+        `Status mismatch for v7 code ${tc.code}`
+      );
+      assert.notEqual(tc.expectedStatus, 'blocked_visitor');
+    }
+
+    // Verify submitCarVisitorAlert also maps raw v7 codes directly without turning them into blocked_visitor
     mockUpstreamStatus = 403;
-    mockUpstreamBody = {error: 'alert_type_not_allowed'};
-    const disallowedRes = await submitCarVisitorAlert({
+    mockUpstreamBody = {error: 'alert_type_not_allowed_for_card'};
+    const directClientCheck = await submitCarVisitorAlert({
       sessionToken,
       visitorKey,
       alertType: 'lights_on',
       details: '',
       turnstileToken: 'cf-ok',
     });
-    assert.deepEqual(disallowedRes, {status: 'alert_type_not_allowed'});
-
-    // Scenario 5b: Inactive alert type rejected with 403 -> mapped to alert_type_inactive (NOT blocked_visitor!)
-    mockUpstreamStatus = 403;
-    mockUpstreamBody = {error: 'alert_type_inactive'};
-    const inactiveRes = await submitCarVisitorAlert({
-      sessionToken,
-      visitorKey,
-      alertType: 'doors_open',
-      details: '',
-      turnstileToken: 'cf-ok',
-    });
-    assert.deepEqual(inactiveRes, {status: 'alert_type_inactive'});
-
-    // Catalog lookup failure during submit -> alert_types_unavailable
-    mockUpstreamStatus = 503;
-    mockUpstreamBody = {error: 'alert_types_lookup_failed'};
-    const lookupFailRes = await submitCarVisitorAlert({
-      sessionToken,
-      visitorKey,
-      alertType: 'flat_tire',
-      details: '',
-      turnstileToken: 'cf-ok',
-    });
-    assert.deepEqual(lookupFailRes, {status: 'alert_types_unavailable'});
+    assert.deepEqual(directClientCheck, {status: 'alert_type_not_allowed'});
 
     // Scenario 7: 'other' keeps custom message forwarding and rejects empty details
     const otherEmpty = await alertPost({

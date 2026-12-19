@@ -358,19 +358,42 @@ export async function submitCarVisitorAlert(params: {
     if (data?.status === 'security_failed') {
       return {status: 'security_failed'};
     }
-    if (data?.status === 'alert_type_inactive') {
+    const rawStatus =
+      typeof data?.status === 'string' ? data.status.trim().toLowerCase() : '';
+    const rawCode =
+      typeof (data as {code?: unknown} | null)?.code === 'string'
+        ? String((data as {code: string}).code).trim().toLowerCase()
+        : '';
+    const rawError =
+      typeof (data as {error?: unknown} | null)?.error === 'string'
+        ? String((data as {error: string}).error).trim().toLowerCase()
+        : '';
+    const outcomeCode = rawStatus || rawCode || rawError;
+
+    if (outcomeCode === 'alert_type_inactive' || outcomeCode === 'alert_type_unavailable') {
       return {status: 'alert_type_inactive'};
     }
-    if (data?.status === 'alert_type_not_allowed') {
+    if (
+      outcomeCode === 'alert_type_not_allowed' ||
+      outcomeCode === 'alert_type_not_allowed_for_card'
+    ) {
       return {status: 'alert_type_not_allowed'};
     }
-    if (data?.status === 'alert_types_unavailable') {
+    if (
+      outcomeCode === 'alert_types_unavailable' ||
+      outcomeCode === 'alert_type_lookup_failed' ||
+      outcomeCode === 'alert_preference_lookup_failed'
+    ) {
       return {status: 'alert_types_unavailable'};
     }
-    if (data?.status === 'invalid_details') {
+    if (
+      outcomeCode === 'invalid_details' ||
+      outcomeCode === 'other_details_required' ||
+      outcomeCode === 'unexpected_custom_details'
+    ) {
       return {status: 'invalid_details'};
     }
-    if (response.status === 403 || data?.status === 'blocked_visitor') {
+    if (response.status === 403 || outcomeCode === 'blocked_visitor') {
       return {status: 'blocked_visitor'};
     }
     return {status: 'submit_error', retryAfterSeconds};
