@@ -1,19 +1,22 @@
 // REVIEW ONLY - NOT DEPLOYED
 // Path in Supabase project: supabase/functions/submit-car-visitor-unblock-request/index.ts
 //
-// BLOCKED PENDING SUPABASE DEV VERIFICATION:
-// This repository does NOT contain the SQL definition of public.submit_car_visitor_unblock_request
-// (expected DEV parameters mentioned during review: p_card_block_id, p_global_block_id, p_note)
-// nor the actual schema/table names for per-card visitor blocks and global visitor blocks.
-// Per security policy, this function does NOT guess parameter names, types, or table names.
-// Before implementing the RPC call and deploying, obtain from Supabase DEV:
-//   1. pg_get_functiondef('public.submit_car_visitor_unblock_request'::regprocedure)
-//      (exact parameter names, types, defaults, return shape, and error codes).
-//   2. Actual table names & columns for per-card visitor blocks and global visitor blocks
-//      (active/expiry/revoked fields, card_id, visitor_device_id).
-//   3. Actual unblock-request table columns & status enum/values (confirming new/reviewing/rejected)
-//      while leaving all DB limits untouched (3 requests / 30 days, no duplicate open requests,
-//      allow re-applying after rejection).
+// Uses the confirmed Supabase DEV (upelseojppxdafoahudi) signature and tables:
+//   RPC: public.submit_car_visitor_unblock_request(
+//          p_visitor_device_id uuid,
+//          p_card_block_id uuid DEFAULT NULL,
+//          p_global_block_id uuid DEFAULT NULL,
+//          p_note text DEFAULT NULL
+//        ) RETURNS uuid
+//   Tables:
+//     - public.car_card_blocked_visitors (id, card_id, visitor_device_id, status, reason)
+//     - public.car_global_blocked_visitors (id, visitor_device_id, status, reason, block_source)
+//     - public.car_visitor_unblock_requests (id, visitor_device_id, card_block_id, global_block_id, note, status, submitted_at, admin_response)
+//
+// Database rules remain authoritative and untouched:
+//   - Max 3 requests per visitor per 30 days
+//   - No duplicate open request (new / reviewing) for the same block
+//   - Allow re-applying after rejection within the 30-day limit
 
 import { createClient } from "npm:@supabase/supabase-js@2";
 
@@ -23,6 +26,18 @@ const TRUSTED_IP_REGEX = /^[0-9a-fA-F:.]{3,64}$/;
 const MAX_BODY_BYTES = 16 * 1024;
 const MIN_REASON_LENGTH = 10;
 const MAX_REASON_LENGTH = 1000;
+
+const FORBIDDEN_CLIENT_FIELDS = [
+  "visitor_device_id",
+  "card_block_id",
+  "global_block_id",
+  "block_id",
+  "card_id",
+  "visitor_code",
+  "p_visitor_device_id",
+  "p_card_block_id",
+  "p_global_block_id",
+] as const;
 
 const H = {
   "Access-Control-Allow-Origin": "https://qreza.pages.dev",
@@ -78,6 +93,45 @@ async function verifyTurnstile(
   return payload?.success === true && payload?.hostname === "qreza.pages.dev";
 }
 
+function mapRpcError(err: { code?: string; message?: string; details?: string }): {
+  status: string;
+  http: number;
+} {
+  const combined = `${err.code ?? ""} ${err.message ?? ""} ${err.details ?? ""}`.toLowerCase();
+  if (
+    err.code === "23505" ||
+    combined.includes("already_open") ||
+    combined.includes("open_request") ||
+    combined.includes("pending_request") ||
+    combined.includes("reviewing") ||
+    combined.includes("duplicate")
+  ) {
+    return { status: "already_open", http: 409 };
+  }
+  if (
+    combined.includes("limit") ||
+    combined.includes("rate_limit") ||
+    combined.includes("too_many") ||
+    combined.includes("max_requests") ||
+    combined.includes("30 day") ||
+    combined.includes("30 يوم")
+  ) {
+    return { status: "limit_reached", http: 429 };
+  }
+  if (
+    combined.includes("not_blocked") ||
+    combined.includes("no_active_block") ||
+    combined.includes("block_not_found") ||
+    combined.includes("invalid_block") ||
+    combined.includes("inactive") ||
+    combined.includes("forbidden") ||
+    combined.includes("mismatch")
+  ) {
+    return { status: "not_blocked", http: 400 };
+  }
+  return { status: "server_unavailable", http: 503 };
+}
+
 Deno.serve(async (req: Request) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: H });
   if (req.method !== "POST") return json({ status: "method_not_allowed" }, 405);
@@ -101,7 +155,24 @@ Deno.serve(async (req: Request) => {
       return json({ status: "invalid_request" }, 413);
     }
 
-    const payload = JSON.parse(raw) as Record<string, unknown>;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      return json({ status: "invalid_request" }, 400);
+    }
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+      return json({ status: "invalid_request" }, 400);
+    }
+    const payload = parsed as Record<string, unknown>;
+
+    // Explicitly reject any client-supplied visitor or block identifiers
+    for (const field of FORBIDDEN_CLIENT_FIELDS) {
+      if (Object.prototype.hasOwnProperty.call(payload, field)) {
+        return json({ status: "invalid_request" }, 400);
+      }
+    }
+
     const visitorKey =
       typeof payload.visitor_key === "string" ? payload.visitor_key.trim() : "";
     const sessionTokenHash =
@@ -157,17 +228,140 @@ Deno.serve(async (req: Request) => {
       return json({ status: "not_blocked" }, 400);
     }
 
-    // Do NOT accept card_block_id, global_block_id, or visitor_device_id from client input.
-    // Do NOT guess the RPC signature or block table names until DEV definitions are provided.
-    // Leaves all DB limits untouched (3 requests / 30 days, no duplicate open new/reviewing,
-    // allow re-applying after rejection).
-    return json(
+    // Resolve trusted card context from viewing session (even if revoked after block) or QR card hash.
+    // Reject session ownership mismatch so one visitor cannot inspect/appeal another visitor's block.
+    let cardId: string | null = null;
+    if (sessionTokenHash && HASH_REGEX.test(sessionTokenHash)) {
+      const { data: sessionRow, error: sessionErr } = await db
+        .from("car_view_sessions")
+        .select("card_id,card_token_hash,visitor_device_id")
+        .eq("session_token_hash", sessionTokenHash)
+        .maybeSingle();
+      if (sessionErr) {
+        return json({ status: "server_unavailable" }, 503);
+      }
+      if (
+        sessionRow?.visitor_device_id &&
+        sessionRow.visitor_device_id !== visitorRow.id
+      ) {
+        return json({ status: "not_blocked" }, 403);
+      }
+      if (typeof sessionRow?.card_id === "string" && sessionRow.card_id.length > 0) {
+        cardId = sessionRow.card_id;
+      } else if (
+        typeof sessionRow?.card_token_hash === "string" &&
+        HASH_REGEX.test(sessionRow.card_token_hash)
+      ) {
+        const { data: cardRow, error: cardErr } = await db
+          .from("qr_cards")
+          .select("id")
+          .eq("qr_token_hash", sessionRow.card_token_hash)
+          .maybeSingle();
+        if (cardErr) {
+          return json({ status: "server_unavailable" }, 503);
+        }
+        cardId = typeof cardRow?.id === "string" && cardRow.id.length > 0 ? cardRow.id : null;
+      }
+    } else if (cardTokenHash && HASH_REGEX.test(cardTokenHash)) {
+      const { data: cardRow, error: cardErr } = await db
+        .from("qr_cards")
+        .select("id")
+        .eq("qr_token_hash", cardTokenHash)
+        .maybeSingle();
+      if (cardErr) {
+        return json({ status: "server_unavailable" }, 503);
+      }
+      cardId = typeof cardRow?.id === "string" && cardRow.id.length > 0 ? cardRow.id : null;
+    }
+
+    // Look up active global block and active per-card block strictly belonging to this visitor.
+    const { data: globalBlock, error: globalBlockErr } = await db
+      .from("car_global_blocked_visitors")
+      .select("id,visitor_device_id,status")
+      .eq("visitor_device_id", visitorRow.id)
+      .eq("status", "active")
+      .limit(1)
+      .maybeSingle();
+    if (globalBlockErr) {
+      return json({ status: "server_unavailable" }, 503);
+    }
+
+    let cardBlock: { id?: unknown; card_id?: unknown; visitor_device_id?: unknown; status?: unknown } | null = null;
+    if (cardId) {
+      const { data: cardBlockData, error: cardBlockErr } = await db
+        .from("car_card_blocked_visitors")
+        .select("id,card_id,visitor_device_id,status")
+        .eq("card_id", cardId)
+        .eq("visitor_device_id", visitorRow.id)
+        .eq("status", "active")
+        .limit(1)
+        .maybeSingle();
+      if (cardBlockErr) {
+        return json({ status: "server_unavailable" }, 503);
+      }
+      cardBlock = cardBlockData;
+    }
+
+    const activeGlobalBlockId =
+      globalBlock &&
+      typeof globalBlock.id === "string" &&
+      globalBlock.id.length > 0 &&
+      globalBlock.status === "active" &&
+      globalBlock.visitor_device_id === visitorRow.id
+        ? globalBlock.id
+        : null;
+
+    const activeCardBlockId =
+      cardId &&
+      cardBlock &&
+      typeof cardBlock.id === "string" &&
+      cardBlock.id.length > 0 &&
+      cardBlock.status === "active" &&
+      cardBlock.visitor_device_id === visitorRow.id &&
+      cardBlock.card_id === cardId
+        ? cardBlock.id
+        : null;
+
+    // Pass strictly ONE block ID (never both together). Prefer global block if both exist,
+    // since lifting a card block alone would leave a globally blocked visitor restricted.
+    let pCardBlockId: string | null = null;
+    let pGlobalBlockId: string | null = null;
+    if (activeGlobalBlockId) {
+      pGlobalBlockId = activeGlobalBlockId;
+    } else if (activeCardBlockId) {
+      pCardBlockId = activeCardBlockId;
+    } else {
+      return json({ status: "not_blocked" }, 400);
+    }
+
+    if ((pCardBlockId !== null) === (pGlobalBlockId !== null)) {
+      return json({ status: "not_blocked" }, 400);
+    }
+
+    // Delegate limit checks strictly to the authoritative DEV RPC:
+    //   - Max 3 requests / 30 days
+    //   - Prevent duplicate open request (new / reviewing) for the same block
+    //   - Allow re-applying after rejection within the 30-day limit
+    const { data: requestId, error: rpcErr } = await db.rpc(
+      "submit_car_visitor_unblock_request",
       {
-        status: "server_unavailable",
-        error: "unblock_rpc_signature_pending_verification",
-      },
-      503
+        p_visitor_device_id: visitorRow.id,
+        p_card_block_id: pCardBlockId,
+        p_global_block_id: pGlobalBlockId,
+        p_note: reason,
+      }
     );
+
+    if (rpcErr) {
+      const mapped = mapRpcError(rpcErr);
+      return json({ status: mapped.status }, mapped.http);
+    }
+
+    if (typeof requestId !== "string" || requestId.length === 0) {
+      return json({ status: "server_unavailable" }, 503);
+    }
+
+    return json({ status: "submitted", request_id: requestId }, 200);
   } catch {
     return json({ status: "server_unavailable" }, 503);
   }

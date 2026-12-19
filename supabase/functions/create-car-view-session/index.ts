@@ -182,6 +182,20 @@ Deno.serve(async (req: Request) => {
       verifiedVisitorId = regRow.id;
     }
 
+    const { data: globalBlockRow, error: globalBlockErr } = await db
+      .from("car_global_blocked_visitors")
+      .select("id")
+      .eq("visitor_device_id", verifiedVisitorId)
+      .eq("status", "active")
+      .limit(1)
+      .maybeSingle();
+    if (globalBlockErr) {
+      return jsonResponse({ status: "server_unavailable" }, 503);
+    }
+    if (globalBlockRow) {
+      return jsonResponse({ status: "visitor_blocked" }, 403);
+    }
+
     const { data: blockData, error: blockErr } = await db.rpc(
       "check_car_visitor_block",
       {

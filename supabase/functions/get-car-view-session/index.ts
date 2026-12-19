@@ -118,6 +118,14 @@ Deno.serve(async (req: Request) => {
 
     const row = Array.isArray(data) ? data[0] : data;
     if (!row || row.is_valid !== true || typeof row.card_token_hash !== "string") {
+      if (row?.reason === "visitor_blocked") {
+        await revokeSessionBestEffort(admin, sessionTokenHash);
+        return jsonResponse({ status: "visitor_blocked" }, 403);
+      }
+      if (row?.reason === "visitor_not_bound") {
+        await revokeSessionBestEffort(admin, sessionTokenHash);
+        return jsonResponse({ status: "session_expired" }, 410);
+      }
       return jsonResponse({ status: "session_expired" }, 410);
     }
 
@@ -193,6 +201,21 @@ Deno.serve(async (req: Request) => {
       return jsonResponse({ status: "session_expired" }, 410);
     }
     if (boundVisitor.status !== "active") {
+      await revokeSessionBestEffort(admin, sessionTokenHash);
+      return jsonResponse({ status: "visitor_blocked" }, 403);
+    }
+
+    const { data: boundGlobalBlock, error: boundGlobalBlockErr } = await admin
+      .from("car_global_blocked_visitors")
+      .select("id")
+      .eq("visitor_device_id", boundVisitorDeviceId)
+      .eq("status", "active")
+      .limit(1)
+      .maybeSingle();
+    if (boundGlobalBlockErr) {
+      return jsonResponse({ status: "server_unavailable" }, 503);
+    }
+    if (boundGlobalBlock) {
       await revokeSessionBestEffort(admin, sessionTokenHash);
       return jsonResponse({ status: "visitor_blocked" }, 403);
     }

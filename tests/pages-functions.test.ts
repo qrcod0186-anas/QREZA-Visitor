@@ -2557,9 +2557,15 @@ test('LOCAL SIMULATION: create-car-view-session binds server-verified visitor_de
           is() {
             return this;
           },
+          limit() {
+            return this;
+          },
           async maybeSingle() {
             if (table === 'car_visitor_devices') {
               return {data: scenario.existingVisitor ?? null, error: null};
+            }
+            if (table === 'car_global_blocked_visitors') {
+              return {data: null, error: null};
             }
             if (table === 'qr_cards') {
               return {data: {id: 'card-uuid-1', status: 'active'}, error: null};
@@ -2638,7 +2644,7 @@ test('LOCAL SIMULATION: create-car-view-session binds server-verified visitor_de
     return {res, body: (await res.json()) as Record<string, unknown>, rpcCalls};
   };
 
-  // 1. First-time visitor: registers with null network_hash/metadata, ignores spoofed visitor_device_id, binds session
+  // 1. First-time visitor: registers with null network_hash/metadata, ignores spoofed visitor_device_id, binds session, preserves 120s TTL
   const firstTime = await runScenario({
     existingVisitor: null,
     registerRow: {id: 'server-visitor-uuid-1', status: 'active'},
@@ -2646,6 +2652,10 @@ test('LOCAL SIMULATION: create-car-view-session binds server-verified visitor_de
   });
   assert.equal(firstTime.res.status, 200);
   assert.equal(firstTime.body.status, 'session_created');
+  assert.equal(
+    Number(firstTime.body.expiresAt) - Number(firstTime.body.issuedAt),
+    CAR_VIEW_SESSION_TTL_MS
+  );
   const regCall = firstTime.rpcCalls.find((c) => c.name === 'register_or_update_car_visitor_device');
   assert.deepEqual(regCall?.args, {
     p_visitor_key_hash: expectedVisitorHash,
@@ -2703,6 +2713,8 @@ test('LOCAL SIMULATION: get-car-view-session fails closed on unbound session, re
     callerVisitorKey: string;
     devices: Record<string, {id: string; status: string}>;
     blockedIds?: Set<string>;
+    globalBlockedIds?: Set<string>;
+    verifyOverride?: Record<string, unknown>;
   }) => {
     const byId = new Map<string, {id: string; status: string}>();
     for (const dev of Object.values(opts.devices)) {
@@ -2713,25 +2725,36 @@ test('LOCAL SIMULATION: get-car-view-session fails closed on unbound session, re
 
     const mockDb = {
       from(table: string) {
-        let eqField = '';
-        let eqVal = '';
+        const filters: Record<string, string> = {};
         const builder = {
           select() {
             return builder;
           },
           eq(col: string, val: string) {
-            eqField = col;
-            eqVal = val;
+            filters[col] = val;
+            return builder;
+          },
+          limit() {
             return builder;
           },
           async maybeSingle() {
             if (table === 'car_visitor_devices') {
-              if (eqField === 'visitor_key_hash') {
-                return {data: opts.devices[eqVal] ?? null, error: null};
+              if (filters.visitor_key_hash) {
+                return {data: opts.devices[filters.visitor_key_hash] ?? null, error: null};
               }
-              if (eqField === 'id') {
-                return {data: byId.get(eqVal) ?? null, error: null};
+              if (filters.id) {
+                return {data: byId.get(filters.id) ?? null, error: null};
               }
+            }
+            if (table === 'car_global_blocked_visitors') {
+              if (
+                filters.status === 'active' &&
+                filters.visitor_device_id &&
+                opts.globalBlockedIds?.has(filters.visitor_device_id)
+              ) {
+                return {data: {id: 'gblk-1'}, error: null};
+              }
+              return {data: null, error: null};
             }
             return {data: null, error: null};
           },
@@ -2741,15 +2764,17 @@ test('LOCAL SIMULATION: get-car-view-session fails closed on unbound session, re
       async rpc(name: string, args: Record<string, unknown>) {
         if (name === 'verify_car_view_session') {
           return {
-            data: {
+            data: opts.verifyOverride ?? {
               is_valid: true,
+              reason: 'valid',
               session_id: 'sess-uuid-1',
               card_id: 'card-uuid-1',
               card_token_hash: cardHash,
-              visitor_device_id: opts.sessionVisitorDeviceId,
               issued_at: '2026-12-19T00:00:00.000Z',
               expires_at: '2026-12-19T00:02:00.000Z',
+              revoked_at: null,
               server_now: '2026-12-19T00:00:30.000Z',
+              visitor_device_id: opts.sessionVisitorDeviceId,
             },
             error: null,
           };
@@ -2809,7 +2834,7 @@ test('LOCAL SIMULATION: get-car-view-session fails closed on unbound session, re
     };
   };
 
-  // 1. Matching active bound visitor -> 200 valid with car data
+  // 1. Matching active bound visitor -> 200 valid with car data and preserved 120s TTL
   const ok = await runView({
     sessionVisitorDeviceId: 'dev-a',
     callerVisitorKey: visitorKeyA,
@@ -2819,6 +2844,8 @@ test('LOCAL SIMULATION: get-car-view-session fails closed on unbound session, re
   assert.equal(ok.body.status, 'valid');
   assert.equal(ok.cardPageFetched, true);
   assert.equal(ok.revokedHashes.length, 0);
+  const vs = ok.body.viewSession as {issuedAt: number; expiresAt: number};
+  assert.equal(vs.expiresAt - vs.issuedAt, CAR_VIEW_SESSION_TTL_MS);
 
   // 2. Unbound session (visitor_device_id = null) -> fail closed 503, revoked, ZERO car data
   const unbound = await runView({
@@ -2830,6 +2857,18 @@ test('LOCAL SIMULATION: get-car-view-session fails closed on unbound session, re
   assert.deepEqual(unbound.body, {status: 'server_unavailable'});
   assert.equal(unbound.cardPageFetched, false);
   assert.deepEqual(unbound.revokedHashes, [sessionHash]);
+
+  // 2b. DB verify_car_view_session returning visitor_not_bound -> 410 session_expired, revoked, ZERO car data
+  const dbUnbound = await runView({
+    sessionVisitorDeviceId: null,
+    callerVisitorKey: visitorKeyA,
+    devices: {[hashA]: {id: 'dev-a', status: 'active'}},
+    verifyOverride: {is_valid: false, reason: 'visitor_not_bound', visitor_device_id: null},
+  });
+  assert.equal(dbUnbound.res.status, 410);
+  assert.deepEqual(dbUnbound.body, {status: 'session_expired'});
+  assert.equal(dbUnbound.cardPageFetched, false);
+  assert.deepEqual(dbUnbound.revokedHashes, [sessionHash]);
 
   // 3. Cross-visitor reuse (Visitor B opens Visitor A's session) -> 410 session_expired, revoked, ZERO car data
   const crossVisitor = await runView({
@@ -2856,79 +2895,320 @@ test('LOCAL SIMULATION: get-car-view-session fails closed on unbound session, re
   assert.deepEqual(clearedStorageReplay.body, {status: 'visitor_blocked'});
   assert.equal(clearedStorageReplay.cardPageFetched, false);
   assert.deepEqual(clearedStorageReplay.revokedHashes, [sessionHash]);
+
+  // 5. Visitor A globally blocked in car_global_blocked_visitors after session creation -> 403 visitor_blocked, revoked, ZERO car data
+  const globalBlockedReplay = await runView({
+    sessionVisitorDeviceId: 'dev-a',
+    callerVisitorKey: visitorKeyA,
+    devices: {[hashA]: {id: 'dev-a', status: 'active'}},
+    globalBlockedIds: new Set(['dev-a']),
+  });
+  assert.equal(globalBlockedReplay.res.status, 403);
+  assert.deepEqual(globalBlockedReplay.body, {status: 'visitor_blocked'});
+  assert.equal(globalBlockedReplay.cardPageFetched, false);
+  assert.deepEqual(globalBlockedReplay.revokedHashes, [sessionHash]);
 });
 
-test('LOCAL SIMULATION: submit-car-visitor-unblock-request removes guessed RPC params and fails closed pending DEV signature verification', async () => {
+test('LOCAL SIMULATION: migration verify_car_view_session preserves 9 confirmed DEV columns + visitor_device_id uuid and submit-car-visitor-unblock-request enforces exact DEV RPC contract', async () => {
   const {readFileSync} = await import('node:fs');
-  const src = readFileSync('supabase/functions/submit-car-visitor-unblock-request/index.ts', 'utf8');
-  // Ensure old guessed RPC invocation is completely removed
-  assert.equal(src.includes('p_visitor_device_id:'), false);
-  assert.equal(src.includes('p_card_id:'), false);
-  assert.equal(src.includes('p_reason:'), false);
-  assert.equal(src.includes('.rpc('), false);
-
+  const {createHmac} = await import('node:crypto');
   const migrationSrc = readFileSync(
     'supabase/migrations/20261219000100_qreza_car_view_session_visitor_block_enforcement.sql',
     'utf8'
   );
+  // Confirm bind_car_view_session_visitor checks
   assert.ok(migrationSrc.includes('clock_timestamp() < expires_at'));
   assert.ok(migrationSrc.includes("d.status = 'active'"));
+  assert.ok(migrationSrc.includes('visitor_device_id IS NULL'));
+  // Confirm verify_car_view_session exact 9 DEV columns + 10th visitor_device_id uuid
+  const expectedReturnBlock = [
+    'is_valid boolean,',
+    'reason text,',
+    'session_id uuid,',
+    'card_id uuid,',
+    'card_token_hash text,',
+    'issued_at timestamptz,',
+    'expires_at timestamptz,',
+    'revoked_at timestamptz,',
+    'server_now timestamptz,',
+    'visitor_device_id uuid',
+  ];
+  let prevIdx = -1;
+  for (const col of expectedReturnBlock) {
+    const idx = migrationSrc.indexOf(col, prevIdx + 1);
+    assert.ok(idx > prevIdx, `Expected column in exact order: ${col}`);
+    prevIdx = idx;
+  }
+  assert.ok(migrationSrc.includes('DROP FUNCTION IF EXISTS public.verify_car_view_session(text);'));
+  assert.ok(migrationSrc.includes('car_global_blocked_visitors'));
+  assert.ok(migrationSrc.includes('car_card_blocked_visitors'));
+  assert.ok(migrationSrc.includes("'visitor_not_bound'::text"));
 
-  let rpcInvoked = false;
-  const mockDb = {
-    from() {
-      return {
-        select() {
-          return this;
+  // Confirm edge function never uses guessed p_card_id / p_reason params
+  const edgeSrc = readFileSync('supabase/functions/submit-car-visitor-unblock-request/index.ts', 'utf8');
+  assert.equal(edgeSrc.includes('p_card_id'), false);
+  assert.equal(edgeSrc.includes('p_reason'), false);
+
+  const hmacSecret = 'local-test-hmac-secret-0123456789';
+  const visitorKeyA = 'VisitorKeyA_UnblockTests_1234567890abcdef';
+  const hashA = createHmac('sha256', hmacSecret).update(visitorKeyA).digest('hex');
+  const sessionHash = await sha256Hex('SessionTok_UnblockTests_1234567890abcdef');
+
+  type BlockRow = {id: string; visitor_device_id: string; status: string; card_id?: string};
+  const runUnblock = async (opts: {
+    body: Record<string, unknown>;
+    sessionRow?: {card_id: string; card_token_hash: string; visitor_device_id: string} | null;
+    globalBlocks?: BlockRow[];
+    cardBlocks?: BlockRow[];
+    existingRequests?: Array<{
+      visitor_device_id: string;
+      block_id: string;
+      status: 'new' | 'reviewing' | 'rejected' | 'approved';
+      submitted_at_ms: number;
+    }>;
+  }) => {
+    const rpcCalls: Array<{name: string; args: Record<string, unknown>}> = [];
+    const requests = [...(opts.existingRequests ?? [])];
+    const nowMs = Date.now();
+
+    const mockDb = {
+      from(table: string) {
+        const filters: Record<string, string> = {};
+        const builder = {
+          select() {
+            return builder;
+          },
+          eq(col: string, val: string) {
+            filters[col] = val;
+            return builder;
+          },
+          limit() {
+            return builder;
+          },
+          async maybeSingle() {
+            if (table === 'car_visitor_devices') {
+              return {
+                data: filters.visitor_key_hash === hashA ? {id: 'dev-a', status: 'active'} : null,
+                error: null,
+              };
+            }
+            if (table === 'car_view_sessions') {
+              return {data: opts.sessionRow ?? null, error: null};
+            }
+            if (table === 'car_global_blocked_visitors') {
+              const hit = (opts.globalBlocks ?? []).find(
+                (r) => r.visitor_device_id === filters.visitor_device_id && r.status === filters.status
+              );
+              return {data: hit ?? null, error: null};
+            }
+            if (table === 'car_card_blocked_visitors') {
+              const hit = (opts.cardBlocks ?? []).find(
+                (r) =>
+                  r.card_id === filters.card_id &&
+                  r.visitor_device_id === filters.visitor_device_id &&
+                  r.status === filters.status
+              );
+              return {data: hit ?? null, error: null};
+            }
+            return {data: null, error: null};
+          },
+        };
+        return builder;
+      },
+      async rpc(name: string, args: Record<string, unknown>) {
+        rpcCalls.push({name, args});
+        if (name === 'submit_car_visitor_unblock_request') {
+          const visitorId = String(args.p_visitor_device_id);
+          const cardBlockId = args.p_card_block_id as string | null;
+          const globalBlockId = args.p_global_block_id as string | null;
+          // Mirror authoritative DEV DB invariants for local simulation
+          if ((cardBlockId !== null) === (globalBlockId !== null)) {
+            return {data: null, error: {message: 'invalid_block_selection'}};
+          }
+          const targetBlockId = cardBlockId ?? globalBlockId!;
+          const hasOpen = requests.some(
+            (r) =>
+              r.visitor_device_id === visitorId &&
+              r.block_id === targetBlockId &&
+              (r.status === 'new' || r.status === 'reviewing')
+          );
+          if (hasOpen) {
+            return {data: null, error: {code: '23505', message: 'already_open_request'}};
+          }
+          const recentCount = requests.filter(
+            (r) =>
+              r.visitor_device_id === visitorId &&
+              nowMs - r.submitted_at_ms <= 30 * 24 * 60 * 60 * 1000
+          ).length;
+          if (recentCount >= 3) {
+            return {data: null, error: {message: 'rate_limit_3_per_30_days'}};
+          }
+          requests.push({
+            visitor_device_id: visitorId,
+            block_id: targetBlockId,
+            status: 'new',
+            submitted_at_ms: nowMs,
+          });
+          return {data: 'unblock-req-uuid-1', error: null};
+        }
+        throw new Error(`Unexpected RPC: ${name}`);
+      },
+    };
+
+    const handler = await loadEdgeFunctionHandler(
+      'supabase/functions/submit-car-visitor-unblock-request/index.ts',
+      {
+        env: {
+          SUPABASE_URL: 'https://example.supabase.co',
+          SUPABASE_SERVICE_ROLE_KEY: 'service-key',
+          TURNSTILE_SECRET_KEY: 'turnstile-secret',
+          VISITOR_HMAC_SECRET: hmacSecret,
         },
-        eq() {
-          return this;
-        },
-        async maybeSingle() {
-          return {data: {id: 'dev-blocked-1', status: 'blocked'}, error: null};
-        },
-      };
-    },
-    async rpc() {
-      rpcInvoked = true;
-      throw new Error('Should not invoke unverified RPC');
-    },
+        createClient: () => mockDb,
+        fetch: (async () =>
+          new Response(JSON.stringify({success: true, hostname: 'qreza.pages.dev'}), {
+            status: 200,
+          })) as typeof fetch,
+      }
+    );
+
+    const res = await handler(
+      new Request('https://example.supabase.co/functions/v1/submit-car-visitor-unblock-request', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json', Origin: 'https://qreza.pages.dev'},
+        body: JSON.stringify(opts.body),
+      })
+    );
+    return {res, body: (await res.json()) as Record<string, unknown>, rpcCalls};
   };
 
-  const handler = await loadEdgeFunctionHandler(
-    'supabase/functions/submit-car-visitor-unblock-request/index.ts',
-    {
-      env: {
-        SUPABASE_URL: 'https://example.supabase.co',
-        SUPABASE_SERVICE_ROLE_KEY: 'service-key',
-        TURNSTILE_SECRET_KEY: 'turnstile-secret',
-        VISITOR_HMAC_SECRET: 'local-test-hmac-secret-0123456789',
-      },
-      createClient: () => mockDb,
-      fetch: (async () =>
-        new Response(JSON.stringify({success: true, hostname: 'qreza.pages.dev'}), {
-          status: 200,
-        })) as typeof fetch,
-    }
-  );
+  const baseBody = {
+    visitor_key: visitorKeyA,
+    session_token_hash: sessionHash,
+    reason: 'أعتقد أن الحظر تم عن طريق الخطأ وأرجو المراجعة.',
+    turnstile_token: 'valid-turnstile-token',
+  };
+  const baseSession = {
+    card_id: 'card-1',
+    card_token_hash: 'a'.repeat(64),
+    visitor_device_id: 'dev-a',
+  };
 
-  const res = await handler(
-    new Request('https://example.supabase.co/functions/v1/submit-car-visitor-unblock-request', {
-      method: 'POST',
-      headers: {'Content-Type': 'application/json', Origin: 'https://qreza.pages.dev'},
-      body: JSON.stringify({
-        visitor_key: VALID_VISITOR_KEY,
-        session_token_hash: await sha256Hex('SessionTok_UnblockGuard_1234567890abcdef'),
-        reason: 'أعتقد أن الحظر تم عن طريق الخطأ وأرجو المراجعة.',
-        turnstile_token: 'valid-turnstile-token',
-      }),
-    })
-  );
-  assert.equal(res.status, 503);
-  assert.deepEqual(await res.json(), {
-    status: 'server_unavailable',
-    error: 'unblock_rpc_signature_pending_verification',
+  // 1. Active card block -> calls RPC with p_card_block_id ONLY
+  const cardOk = await runUnblock({
+    body: baseBody,
+    sessionRow: baseSession,
+    cardBlocks: [{id: 'cblk-1', card_id: 'card-1', visitor_device_id: 'dev-a', status: 'active'}],
   });
-  assert.equal(rpcInvoked, false);
+  assert.equal(cardOk.res.status, 200);
+  assert.deepEqual(cardOk.body, {status: 'submitted', request_id: 'unblock-req-uuid-1'});
+  assert.deepEqual(cardOk.rpcCalls[0]?.args, {
+    p_visitor_device_id: 'dev-a',
+    p_card_block_id: 'cblk-1',
+    p_global_block_id: null,
+    p_note: baseBody.reason,
+  });
+
+  // 2. Active global block -> calls RPC with p_global_block_id ONLY
+  const globalOk = await runUnblock({
+    body: baseBody,
+    sessionRow: baseSession,
+    globalBlocks: [{id: 'gblk-1', visitor_device_id: 'dev-a', status: 'active'}],
+  });
+  assert.equal(globalOk.res.status, 200);
+  assert.deepEqual(globalOk.rpcCalls[0]?.args, {
+    p_visitor_device_id: 'dev-a',
+    p_card_block_id: null,
+    p_global_block_id: 'gblk-1',
+    p_note: baseBody.reason,
+  });
+
+  // 3. Both active blocks present -> NEVER sends both IDs together (selects global only)
+  const bothPresent = await runUnblock({
+    body: baseBody,
+    sessionRow: baseSession,
+    globalBlocks: [{id: 'gblk-1', visitor_device_id: 'dev-a', status: 'active'}],
+    cardBlocks: [{id: 'cblk-1', card_id: 'card-1', visitor_device_id: 'dev-a', status: 'active'}],
+  });
+  assert.equal(bothPresent.res.status, 200);
+  assert.equal(bothPresent.rpcCalls[0]?.args.p_global_block_id, 'gblk-1');
+  assert.equal(bothPresent.rpcCalls[0]?.args.p_card_block_id, null);
+
+  // 4. Inactive block -> 400 not_blocked, RPC never called
+  const inactive = await runUnblock({
+    body: baseBody,
+    sessionRow: baseSession,
+    cardBlocks: [{id: 'cblk-old', card_id: 'card-1', visitor_device_id: 'dev-a', status: 'lifted'}],
+  });
+  assert.equal(inactive.res.status, 400);
+  assert.deepEqual(inactive.body, {status: 'not_blocked'});
+  assert.equal(inactive.rpcCalls.length, 0);
+
+  // 5. Block / session belonging to another visitor -> 403, RPC never called
+  const otherVisitor = await runUnblock({
+    body: baseBody,
+    sessionRow: {...baseSession, visitor_device_id: 'dev-other'},
+    cardBlocks: [{id: 'cblk-other', card_id: 'card-1', visitor_device_id: 'dev-other', status: 'active'}],
+  });
+  assert.equal(otherVisitor.res.status, 403);
+  assert.equal(otherVisitor.rpcCalls.length, 0);
+
+  // 6. Client-supplied visitor_device_id / card_block_id / global_block_id -> 400 invalid_request, RPC never called
+  for (const field of [
+    ['visitor_device_id', 'spoof-v'],
+    ['card_block_id', 'spoof-cb'],
+    ['global_block_id', 'spoof-gb'],
+    ['p_card_block_id', 'spoof-pcb'],
+  ] as const) {
+    const spoofed = await runUnblock({
+      body: {...baseBody, [field[0]]: field[1]},
+      sessionRow: baseSession,
+      cardBlocks: [{id: 'cblk-1', card_id: 'card-1', visitor_device_id: 'dev-a', status: 'active'}],
+    });
+    assert.equal(spoofed.res.status, 400);
+    assert.deepEqual(spoofed.body, {status: 'invalid_request'});
+    assert.equal(spoofed.rpcCalls.length, 0);
+  }
+
+  // 7. 3 requests within 30 days limit -> 429 limit_reached
+  const now = Date.now();
+  const limitHit = await runUnblock({
+    body: baseBody,
+    sessionRow: baseSession,
+    cardBlocks: [{id: 'cblk-1', card_id: 'card-1', visitor_device_id: 'dev-a', status: 'active'}],
+    existingRequests: [
+      {visitor_device_id: 'dev-a', block_id: 'cblk-0', status: 'rejected', submitted_at_ms: now - 1000},
+      {visitor_device_id: 'dev-a', block_id: 'cblk-2', status: 'rejected', submitted_at_ms: now - 2000},
+      {visitor_device_id: 'dev-a', block_id: 'cblk-3', status: 'rejected', submitted_at_ms: now - 3000},
+    ],
+  });
+  assert.equal(limitHit.res.status, 429);
+  assert.deepEqual(limitHit.body, {status: 'limit_reached'});
+
+  // 8. Duplicate open request (new / reviewing) -> 409 already_open
+  for (const openStatus of ['new', 'reviewing'] as const) {
+    const dupOpen = await runUnblock({
+      body: baseBody,
+      sessionRow: baseSession,
+      cardBlocks: [{id: 'cblk-1', card_id: 'card-1', visitor_device_id: 'dev-a', status: 'active'}],
+      existingRequests: [
+        {visitor_device_id: 'dev-a', block_id: 'cblk-1', status: openStatus, submitted_at_ms: now - 1000},
+      ],
+    });
+    assert.equal(dupOpen.res.status, 409);
+    assert.deepEqual(dupOpen.body, {status: 'already_open'});
+  }
+
+  // 9. Re-applying after rejection within 3/30-day limit -> 200 submitted
+  const reapply = await runUnblock({
+    body: baseBody,
+    sessionRow: baseSession,
+    cardBlocks: [{id: 'cblk-1', card_id: 'card-1', visitor_device_id: 'dev-a', status: 'active'}],
+    existingRequests: [
+      {visitor_device_id: 'dev-a', block_id: 'cblk-1', status: 'rejected', submitted_at_ms: now - 1000},
+    ],
+  });
+  assert.equal(reapply.res.status, 200);
+  assert.deepEqual(reapply.body, {status: 'submitted', request_id: 'unblock-req-uuid-1'});
 });
 
