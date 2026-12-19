@@ -2485,3 +2485,450 @@ test('blocked visitor UI copy, Edge Function block guards, and unblock-request p
     globalThis.fetch = originalFetch;
   }
 });
+
+// Helper to execute real Supabase Edge Function TypeScript handlers locally with mocked Deno/Supabase.
+// NOTE: These are LOCAL UNIT/SIMULATION tests ONLY — NOT live Supabase DEV integration tests.
+async function loadEdgeFunctionHandler(
+  relPath: string,
+  opts: {
+    env: Record<string, string>;
+    createClient: (url: string, key: string, options?: unknown) => unknown;
+    fetch?: typeof fetch;
+  }
+): Promise<(req: Request) => Promise<Response>> {
+  const {readFileSync} = await import('node:fs');
+  const {transform} = await import('esbuild');
+  const rawTs = readFileSync(relPath, 'utf8').replace(
+    /import\s+\{\s*createClient\s*\}\s+from\s+["']npm:@supabase\/supabase-js@2["'];?/,
+    ''
+  );
+  const compiled = await transform(rawTs, {loader: 'ts', target: 'es2022'});
+  let registered: ((req: Request) => Promise<Response>) | null = null;
+  const mockDeno = {
+    env: {
+      get: (k: string) => opts.env[k],
+    },
+    serve: (fn: (req: Request) => Promise<Response>) => {
+      registered = fn;
+    },
+  };
+  const runner = new Function(
+    'createClient',
+    'Deno',
+    'fetch',
+    'crypto',
+    compiled.code
+  ) as (
+    createClient: unknown,
+    Deno: unknown,
+    fetchFn: typeof fetch,
+    crypto: Crypto
+  ) => void;
+  runner(opts.createClient, mockDeno, opts.fetch ?? globalThis.fetch, globalThis.crypto);
+  assert.ok(registered, `Expected Deno.serve handler in ${relPath}`);
+  return registered;
+}
+
+test('LOCAL SIMULATION: create-car-view-session binds server-verified visitor_device_id and fails closed on bind failure', async () => {
+  const {createHmac} = await import('node:crypto');
+  const hmacSecret = 'local-test-hmac-secret-0123456789';
+  const expectedVisitorHash = createHmac('sha256', hmacSecret)
+    .update(VALID_VISITOR_KEY)
+    .digest('hex');
+  const cardHash = (await hashQrCardTokenHex(VALID_TOKEN))!;
+  const sessionHash = await sha256Hex('SessionTok_LocalBind_1234567890abcdef');
+
+  const runScenario = async (scenario: {
+    existingVisitor?: {id: string; status: string} | null;
+    registerRow?: {id: string; status: string} | null;
+    bindResult: {data: unknown; error: unknown};
+    blockedOnCard?: boolean;
+  }) => {
+    const rpcCalls: Array<{name: string; args: Record<string, unknown>}> = [];
+    const mockDb = {
+      from(table: string) {
+        return {
+          select() {
+            return this;
+          },
+          eq() {
+            return this;
+          },
+          is() {
+            return this;
+          },
+          async maybeSingle() {
+            if (table === 'car_visitor_devices') {
+              return {data: scenario.existingVisitor ?? null, error: null};
+            }
+            if (table === 'qr_cards') {
+              return {data: {id: 'card-uuid-1', status: 'active'}, error: null};
+            }
+            if (table === 'card_activations') {
+              return {data: {user_id: 'owner-uuid-1'}, error: null};
+            }
+            return {data: null, error: null};
+          },
+        };
+      },
+      async rpc(name: string, args: Record<string, unknown>) {
+        rpcCalls.push({name, args});
+        if (name === 'register_or_update_car_visitor_device') {
+          return {data: scenario.registerRow ?? null, error: null};
+        }
+        if (name === 'check_car_visitor_block') {
+          return {data: {is_blocked: Boolean(scenario.blockedOnCard)}, error: null};
+        }
+        if (name === 'create_car_view_session') {
+          return {
+            data: {
+              session_id: 'sess-uuid-1',
+              issued_at: '2026-12-19T00:00:00.000Z',
+              expires_at: '2026-12-19T00:02:00.000Z',
+              server_now: '2026-12-19T00:00:00.000Z',
+            },
+            error: null,
+          };
+        }
+        if (name === 'bind_car_view_session_visitor') {
+          return scenario.bindResult;
+        }
+        if (name === 'invalidate_car_view_session') {
+          return {data: true, error: null};
+        }
+        throw new Error(`Unexpected RPC: ${name}`);
+      },
+    };
+
+    const handler = await loadEdgeFunctionHandler(
+      'supabase/functions/create-car-view-session/index.ts',
+      {
+        env: {
+          SUPABASE_URL: 'https://example.supabase.co',
+          SUPABASE_SERVICE_ROLE_KEY: 'service-key',
+          SUPABASE_ANON_KEY: 'anon-key',
+          VISITOR_HMAC_SECRET: hmacSecret,
+        },
+        createClient: () => mockDb,
+        fetch: (async () =>
+          new Response(
+            JSON.stringify({
+              status: 'valid',
+              ownerDisplayName: 'أنس',
+              vehicle: {label: 'كامري', color: 'أبيض', plateHint: '1234'},
+              contact: {phoneAllowed: false, phoneE164: null},
+            }),
+            {status: 200}
+          )) as typeof fetch,
+      }
+    );
+
+    const res = await handler(
+      new Request('https://example.supabase.co/functions/v1/create-car-view-session', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({
+          token_hash: cardHash,
+          session_token_hash: sessionHash,
+          visitor_key: VALID_VISITOR_KEY,
+          visitor_device_id: 'spoofed-client-visitor-id',
+        }),
+      })
+    );
+    return {res, body: (await res.json()) as Record<string, unknown>, rpcCalls};
+  };
+
+  // 1. First-time visitor: registers with null network_hash/metadata, ignores spoofed visitor_device_id, binds session
+  const firstTime = await runScenario({
+    existingVisitor: null,
+    registerRow: {id: 'server-visitor-uuid-1', status: 'active'},
+    bindResult: {data: true, error: null},
+  });
+  assert.equal(firstTime.res.status, 200);
+  assert.equal(firstTime.body.status, 'session_created');
+  const regCall = firstTime.rpcCalls.find((c) => c.name === 'register_or_update_car_visitor_device');
+  assert.deepEqual(regCall?.args, {
+    p_visitor_key_hash: expectedVisitorHash,
+    p_network_hash: null,
+    p_device_metadata: null,
+  });
+  const createCall = firstTime.rpcCalls.find((c) => c.name === 'create_car_view_session');
+  assert.deepEqual(createCall?.args, {
+    p_session_token_hash: sessionHash,
+    p_card_token_hash: cardHash,
+  });
+  const bindCall = firstTime.rpcCalls.find((c) => c.name === 'bind_car_view_session_visitor');
+  assert.deepEqual(bindCall?.args, {
+    p_session_token_hash: sessionHash,
+    p_visitor_device_id: 'server-visitor-uuid-1',
+  });
+  assert.equal(firstTime.rpcCalls.some((c) => c.name === 'invalidate_car_view_session'), false);
+
+  // 2. Bind RPC returns false -> fail closed (503) and immediately revoke created session
+  const bindFalse = await runScenario({
+    existingVisitor: {id: 'server-visitor-uuid-2', status: 'active'},
+    bindResult: {data: false, error: null},
+  });
+  assert.equal(bindFalse.res.status, 503);
+  assert.deepEqual(bindFalse.body, {status: 'server_unavailable'});
+  assert.equal(
+    bindFalse.rpcCalls.some(
+      (c) => c.name === 'invalidate_car_view_session' && c.args.p_session_token_hash === sessionHash
+    ),
+    true
+  );
+
+  // 3. Bind RPC errors -> fail closed (503) and immediately revoke created session
+  const bindErr = await runScenario({
+    existingVisitor: {id: 'server-visitor-uuid-3', status: 'active'},
+    bindResult: {data: null, error: {message: 'rpc_failed'}},
+  });
+  assert.equal(bindErr.res.status, 503);
+  assert.deepEqual(bindErr.body, {status: 'server_unavailable'});
+  assert.equal(bindErr.rpcCalls.some((c) => c.name === 'invalidate_car_view_session'), true);
+});
+
+test('LOCAL SIMULATION: get-car-view-session fails closed on unbound session, rejects cross-visitor reuse, and blocks cleared-storage replay', async () => {
+  const {createHmac} = await import('node:crypto');
+  const hmacSecret = 'local-test-hmac-secret-0123456789';
+  const visitorKeyA = 'VisitorKeyA_StrongRandomBytes_1234567890abcd';
+  const visitorKeyB = 'VisitorKeyB_StrongRandomBytes_1234567890abcd';
+  const hashA = createHmac('sha256', hmacSecret).update(visitorKeyA).digest('hex');
+  const hashB = createHmac('sha256', hmacSecret).update(visitorKeyB).digest('hex');
+  const cardHash = (await hashQrCardTokenHex(VALID_TOKEN))!;
+  const sessionHash = await sha256Hex('SessionTok_LocalView_1234567890abcdef');
+
+  const runView = async (opts: {
+    sessionVisitorDeviceId: string | null;
+    callerVisitorKey: string;
+    devices: Record<string, {id: string; status: string}>;
+    blockedIds?: Set<string>;
+  }) => {
+    const byId = new Map<string, {id: string; status: string}>();
+    for (const dev of Object.values(opts.devices)) {
+      byId.set(dev.id, dev);
+    }
+    const revokedHashes: string[] = [];
+    let cardPageFetched = false;
+
+    const mockDb = {
+      from(table: string) {
+        let eqField = '';
+        let eqVal = '';
+        const builder = {
+          select() {
+            return builder;
+          },
+          eq(col: string, val: string) {
+            eqField = col;
+            eqVal = val;
+            return builder;
+          },
+          async maybeSingle() {
+            if (table === 'car_visitor_devices') {
+              if (eqField === 'visitor_key_hash') {
+                return {data: opts.devices[eqVal] ?? null, error: null};
+              }
+              if (eqField === 'id') {
+                return {data: byId.get(eqVal) ?? null, error: null};
+              }
+            }
+            return {data: null, error: null};
+          },
+        };
+        return builder;
+      },
+      async rpc(name: string, args: Record<string, unknown>) {
+        if (name === 'verify_car_view_session') {
+          return {
+            data: {
+              is_valid: true,
+              session_id: 'sess-uuid-1',
+              card_id: 'card-uuid-1',
+              card_token_hash: cardHash,
+              visitor_device_id: opts.sessionVisitorDeviceId,
+              issued_at: '2026-12-19T00:00:00.000Z',
+              expires_at: '2026-12-19T00:02:00.000Z',
+              server_now: '2026-12-19T00:00:30.000Z',
+            },
+            error: null,
+          };
+        }
+        if (name === 'check_car_visitor_block') {
+          const id = String(args.p_visitor_device_id);
+          return {data: {is_blocked: Boolean(opts.blockedIds?.has(id))}, error: null};
+        }
+        if (name === 'invalidate_car_view_session') {
+          revokedHashes.push(String(args.p_session_token_hash));
+          return {data: true, error: null};
+        }
+        throw new Error(`Unexpected RPC: ${name}`);
+      },
+    };
+
+    const handler = await loadEdgeFunctionHandler(
+      'supabase/functions/get-car-view-session/index.ts',
+      {
+        env: {
+          SUPABASE_URL: 'https://example.supabase.co',
+          SUPABASE_SERVICE_ROLE_KEY: 'service-key',
+          SUPABASE_ANON_KEY: 'anon-key',
+          VISITOR_HMAC_SECRET: hmacSecret,
+        },
+        createClient: () => mockDb,
+        fetch: (async () => {
+          cardPageFetched = true;
+          return new Response(
+            JSON.stringify({
+              status: 'valid',
+              ownerDisplayName: 'أنس',
+              vehicle: {label: 'كامري', color: 'أبيض', plateHint: '1234'},
+              contact: {phoneAllowed: false, phoneE164: null},
+            }),
+            {status: 200}
+          );
+        }) as typeof fetch,
+      }
+    );
+
+    const res = await handler(
+      new Request('https://example.supabase.co/functions/v1/get-car-view-session', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({
+          session_token_hash: sessionHash,
+          visitor_key: opts.callerVisitorKey,
+        }),
+      })
+    );
+    return {
+      res,
+      body: (await res.json()) as Record<string, unknown>,
+      revokedHashes,
+      cardPageFetched,
+    };
+  };
+
+  // 1. Matching active bound visitor -> 200 valid with car data
+  const ok = await runView({
+    sessionVisitorDeviceId: 'dev-a',
+    callerVisitorKey: visitorKeyA,
+    devices: {[hashA]: {id: 'dev-a', status: 'active'}},
+  });
+  assert.equal(ok.res.status, 200);
+  assert.equal(ok.body.status, 'valid');
+  assert.equal(ok.cardPageFetched, true);
+  assert.equal(ok.revokedHashes.length, 0);
+
+  // 2. Unbound session (visitor_device_id = null) -> fail closed 503, revoked, ZERO car data
+  const unbound = await runView({
+    sessionVisitorDeviceId: null,
+    callerVisitorKey: visitorKeyA,
+    devices: {[hashA]: {id: 'dev-a', status: 'active'}},
+  });
+  assert.equal(unbound.res.status, 503);
+  assert.deepEqual(unbound.body, {status: 'server_unavailable'});
+  assert.equal(unbound.cardPageFetched, false);
+  assert.deepEqual(unbound.revokedHashes, [sessionHash]);
+
+  // 3. Cross-visitor reuse (Visitor B opens Visitor A's session) -> 410 session_expired, revoked, ZERO car data
+  const crossVisitor = await runView({
+    sessionVisitorDeviceId: 'dev-a',
+    callerVisitorKey: visitorKeyB,
+    devices: {
+      [hashA]: {id: 'dev-a', status: 'active'},
+      [hashB]: {id: 'dev-b', status: 'active'},
+    },
+  });
+  assert.equal(crossVisitor.res.status, 410);
+  assert.deepEqual(crossVisitor.body, {status: 'session_expired'});
+  assert.equal(crossVisitor.cardPageFetched, false);
+  assert.deepEqual(crossVisitor.revokedHashes, [sessionHash]);
+
+  // 4. Visitor A blocked on card after session creation, clears localStorage and uses fresh key B -> 403 visitor_blocked, revoked, ZERO car data
+  const clearedStorageReplay = await runView({
+    sessionVisitorDeviceId: 'dev-a',
+    callerVisitorKey: visitorKeyB,
+    devices: {[hashA]: {id: 'dev-a', status: 'active'}},
+    blockedIds: new Set(['dev-a']),
+  });
+  assert.equal(clearedStorageReplay.res.status, 403);
+  assert.deepEqual(clearedStorageReplay.body, {status: 'visitor_blocked'});
+  assert.equal(clearedStorageReplay.cardPageFetched, false);
+  assert.deepEqual(clearedStorageReplay.revokedHashes, [sessionHash]);
+});
+
+test('LOCAL SIMULATION: submit-car-visitor-unblock-request removes guessed RPC params and fails closed pending DEV signature verification', async () => {
+  const {readFileSync} = await import('node:fs');
+  const src = readFileSync('supabase/functions/submit-car-visitor-unblock-request/index.ts', 'utf8');
+  // Ensure old guessed RPC invocation is completely removed
+  assert.equal(src.includes('p_visitor_device_id:'), false);
+  assert.equal(src.includes('p_card_id:'), false);
+  assert.equal(src.includes('p_reason:'), false);
+  assert.equal(src.includes('.rpc('), false);
+
+  const migrationSrc = readFileSync(
+    'supabase/migrations/20261219000100_qreza_car_view_session_visitor_block_enforcement.sql',
+    'utf8'
+  );
+  assert.ok(migrationSrc.includes('clock_timestamp() < expires_at'));
+  assert.ok(migrationSrc.includes("d.status = 'active'"));
+
+  let rpcInvoked = false;
+  const mockDb = {
+    from() {
+      return {
+        select() {
+          return this;
+        },
+        eq() {
+          return this;
+        },
+        async maybeSingle() {
+          return {data: {id: 'dev-blocked-1', status: 'blocked'}, error: null};
+        },
+      };
+    },
+    async rpc() {
+      rpcInvoked = true;
+      throw new Error('Should not invoke unverified RPC');
+    },
+  };
+
+  const handler = await loadEdgeFunctionHandler(
+    'supabase/functions/submit-car-visitor-unblock-request/index.ts',
+    {
+      env: {
+        SUPABASE_URL: 'https://example.supabase.co',
+        SUPABASE_SERVICE_ROLE_KEY: 'service-key',
+        TURNSTILE_SECRET_KEY: 'turnstile-secret',
+        VISITOR_HMAC_SECRET: 'local-test-hmac-secret-0123456789',
+      },
+      createClient: () => mockDb,
+      fetch: (async () =>
+        new Response(JSON.stringify({success: true, hostname: 'qreza.pages.dev'}), {
+          status: 200,
+        })) as typeof fetch,
+    }
+  );
+
+  const res = await handler(
+    new Request('https://example.supabase.co/functions/v1/submit-car-visitor-unblock-request', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json', Origin: 'https://qreza.pages.dev'},
+      body: JSON.stringify({
+        visitor_key: VALID_VISITOR_KEY,
+        session_token_hash: await sha256Hex('SessionTok_UnblockGuard_1234567890abcdef'),
+        reason: 'أعتقد أن الحظر تم عن طريق الخطأ وأرجو المراجعة.',
+        turnstile_token: 'valid-turnstile-token',
+      }),
+    })
+  );
+  assert.equal(res.status, 503);
+  assert.deepEqual(await res.json(), {
+    status: 'server_unavailable',
+    error: 'unblock_rpc_signature_pending_verification',
+  });
+  assert.equal(rpcInvoked, false);
+});
+

@@ -1,11 +1,19 @@
 // REVIEW ONLY - NOT DEPLOYED
 // Path in Supabase project: supabase/functions/submit-car-visitor-unblock-request/index.ts
 //
-// IMPORTANT: Before deploying to Supabase DEV, verify the exact parameter names and return shape
-// of public.submit_car_visitor_unblock_request in DEV. This codebase does not contain the SQL
-// definition of submit_car_visitor_unblock_request, so the RPC call below must be verified
-// against the live function signature without modifying any DB rules (3 requests / 30 days,
-// no duplicate open new/reviewing requests, allow re-applying after rejection).
+// BLOCKED PENDING SUPABASE DEV VERIFICATION:
+// This repository does NOT contain the SQL definition of public.submit_car_visitor_unblock_request
+// (expected DEV parameters mentioned during review: p_card_block_id, p_global_block_id, p_note)
+// nor the actual schema/table names for per-card visitor blocks and global visitor blocks.
+// Per security policy, this function does NOT guess parameter names, types, or table names.
+// Before implementing the RPC call and deploying, obtain from Supabase DEV:
+//   1. pg_get_functiondef('public.submit_car_visitor_unblock_request'::regprocedure)
+//      (exact parameter names, types, defaults, return shape, and error codes).
+//   2. Actual table names & columns for per-card visitor blocks and global visitor blocks
+//      (active/expiry/revoked fields, card_id, visitor_device_id).
+//   3. Actual unblock-request table columns & status enum/values (confirming new/reviewing/rejected)
+//      while leaving all DB limits untouched (3 requests / 30 days, no duplicate open requests,
+//      allow re-applying after rejection).
 
 import { createClient } from "npm:@supabase/supabase-js@2";
 
@@ -68,31 +76,6 @@ async function verifyTurnstile(
     hostname?: string;
   } | null;
   return payload?.success === true && payload?.hostname === "qreza.pages.dev";
-}
-
-function mapRpcRejection(rawStatusOrMessage: string): { status: string; http: number } {
-  const text = rawStatusOrMessage.toLowerCase();
-  if (
-    text.includes("already_open") ||
-    text.includes("open_request") ||
-    text.includes("pending_request") ||
-    text.includes("reviewing") ||
-    text.includes("duplicate")
-  ) {
-    return { status: "already_open", http: 409 };
-  }
-  if (
-    text.includes("limit") ||
-    text.includes("rate_limit") ||
-    text.includes("too_many") ||
-    text.includes("30")
-  ) {
-    return { status: "limit_reached", http: 429 };
-  }
-  if (text.includes("not_blocked") || text.includes("no_active_block")) {
-    return { status: "not_blocked", http: 400 };
-  }
-  return { status: "server_unavailable", http: 503 };
 }
 
 Deno.serve(async (req: Request) => {
@@ -174,76 +157,17 @@ Deno.serve(async (req: Request) => {
       return json({ status: "not_blocked" }, 400);
     }
 
-    // Resolve card_id from session (even if revoked after block) or QR card hash
-    let cardId: string | null = null;
-    if (sessionTokenHash && HASH_REGEX.test(sessionTokenHash)) {
-      const { data: sessionRow, error: sessionErr } = await db
-        .from("car_view_sessions")
-        .select("card_id,card_token_hash")
-        .eq("session_token_hash", sessionTokenHash)
-        .maybeSingle();
-      if (sessionErr) {
-        return json({ status: "server_unavailable" }, 503);
-      }
-      if (typeof sessionRow?.card_id === "string" && sessionRow.card_id) {
-        cardId = sessionRow.card_id;
-      } else if (
-        typeof sessionRow?.card_token_hash === "string" &&
-        HASH_REGEX.test(sessionRow.card_token_hash)
-      ) {
-        const { data: cardRow, error: cardErr } = await db
-          .from("qr_cards")
-          .select("id")
-          .eq("qr_token_hash", sessionRow.card_token_hash)
-          .maybeSingle();
-        if (cardErr) return json({ status: "server_unavailable" }, 503);
-        cardId = cardRow?.id ?? null;
-      }
-    } else if (cardTokenHash && HASH_REGEX.test(cardTokenHash)) {
-      const { data: cardRow, error: cardErr } = await db
-        .from("qr_cards")
-        .select("id")
-        .eq("qr_token_hash", cardTokenHash)
-        .maybeSingle();
-      if (cardErr) {
-        return json({ status: "server_unavailable" }, 503);
-      }
-      cardId = cardRow?.id ?? null;
-    }
-
-    // Delegate strictly to the existing DB RPC so all DB limits (max 3 / 30 days,
-    // blocking duplicate new/reviewing requests, allowing re-apply after rejection) stay authoritative.
-    // VERIFY EXACT RPC ARGUMENTS AGAINST SUPABASE DEV BEFORE DEPLOYING.
-    const { data: rpcData, error: rpcErr } = await db.rpc(
-      "submit_car_visitor_unblock_request",
+    // Do NOT accept card_block_id, global_block_id, or visitor_device_id from client input.
+    // Do NOT guess the RPC signature or block table names until DEV definitions are provided.
+    // Leaves all DB limits untouched (3 requests / 30 days, no duplicate open new/reviewing,
+    // allow re-applying after rejection).
+    return json(
       {
-        p_visitor_device_id: visitorRow.id,
-        p_card_id: cardId,
-        p_reason: reason,
-      }
+        status: "server_unavailable",
+        error: "unblock_rpc_signature_pending_verification",
+      },
+      503
     );
-
-    if (rpcErr) {
-      const mapped = mapRpcRejection(rpcErr.message || "");
-      return json({ status: mapped.status }, mapped.http);
-    }
-
-    const row = Array.isArray(rpcData) ? rpcData[0] : rpcData;
-    const rpcStatus =
-      row && typeof row === "object" && "status" in row && typeof row.status === "string"
-        ? row.status
-        : "";
-
-    if (
-      rpcStatus === "already_open" ||
-      rpcStatus === "limit_reached" ||
-      rpcStatus === "not_blocked"
-    ) {
-      const mapped = mapRpcRejection(rpcStatus);
-      return json({ status: mapped.status }, mapped.http);
-    }
-
-    return json({ status: "submitted" }, 200);
   } catch {
     return json({ status: "server_unavailable" }, 503);
   }

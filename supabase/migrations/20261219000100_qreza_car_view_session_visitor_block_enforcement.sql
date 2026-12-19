@@ -43,9 +43,11 @@ CREATE INDEX IF NOT EXISTS idx_car_view_sessions_visitor_device_id
   ON public.car_view_sessions (visitor_device_id)
   WHERE visitor_device_id IS NOT NULL;
 
--- 2. Dedicated helper RPC to bind visitor_device_id onto an active session without overloading
---    the existing 2-arg public.create_car_view_session(text, text) signature on DEV.
---    Only sets visitor_device_id when it is currently NULL (never reassigns ownership).
+-- 2. Dedicated helper RPC to bind visitor_device_id onto an active, non-expired session without
+--    overloading the existing 2-arg public.create_car_view_session(text, text) signature on DEV.
+--    Only sets visitor_device_id when it is currently NULL (never reassigns ownership) and only
+--    when the referenced visitor device currently exists with status = 'active'.
+--    REQUIRED (Fail-Closed) before deploying updated create-car-view-session / get-car-view-session.
 CREATE OR REPLACE FUNCTION public.bind_car_view_session_visitor(
   p_session_token_hash text,
   p_visitor_device_id uuid
@@ -64,12 +66,22 @@ BEGIN
     RETURN false;
   END IF;
 
+  IF NOT EXISTS (
+    SELECT 1
+    FROM public.car_visitor_devices d
+    WHERE d.id = p_visitor_device_id
+      AND d.status = 'active'
+  ) THEN
+    RETURN false;
+  END IF;
+
   UPDATE public.car_view_sessions
   SET visitor_device_id = p_visitor_device_id
   WHERE session_token_hash = p_session_token_hash
     AND status = 'active'
     AND revoked_at IS NULL
-    AND visitor_device_id IS NULL;
+    AND visitor_device_id IS NULL
+    AND clock_timestamp() < expires_at;
 
   RETURN FOUND;
 END;

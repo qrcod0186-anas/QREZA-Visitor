@@ -27,6 +27,19 @@ async function hmacSha256Hex(value: string, secret: string): Promise<string> {
   return [...new Uint8Array(sig)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
+async function revokeSessionBestEffort(
+  db: ReturnType<typeof createClient>,
+  sessionTokenHash: string
+): Promise<void> {
+  try {
+    await db.rpc("invalidate_car_view_session", {
+      p_session_token_hash: sessionTokenHash,
+    });
+  } catch {
+    // Fail closed even if revocation RPC throws
+  }
+}
+
 async function parseBoundedJson(
   req: Request
 ): Promise<{ ok: true; data: Record<string, unknown> } | { ok: false; status: number }> {
@@ -139,21 +152,49 @@ Deno.serve(async (req: Request) => {
       return jsonResponse({ status: "inactive_or_suspended" }, 403);
     }
 
-    if (visitorRow) {
-      const { data: blockData, error: blockErr } = await db.rpc(
-        "check_car_visitor_block",
+    // 2b. Ensure a server-verified visitor_device_id exists (never accept visitor_device_id from client).
+    //     Pass p_network_hash = null and p_device_metadata = null (do not trust proxy headers or client data here).
+    let verifiedVisitorId: string;
+    if (visitorRow && typeof visitorRow.id === "string" && visitorRow.id.length > 0) {
+      verifiedVisitorId = visitorRow.id;
+    } else {
+      const { data: regData, error: regErr } = await db.rpc(
+        "register_or_update_car_visitor_device",
         {
-          p_card_id: card.id,
-          p_visitor_device_id: visitorRow.id,
+          p_visitor_key_hash: visitorHash,
+          p_network_hash: null,
+          p_device_metadata: null,
         }
       );
-      if (blockErr) {
+      if (regErr) {
         return jsonResponse({ status: "server_unavailable" }, 503);
       }
-      const blockRow = Array.isArray(blockData) ? blockData[0] : blockData;
-      if (blockRow?.is_blocked === true) {
+      const regRow = (Array.isArray(regData) ? regData[0] : regData) as
+        | { id?: unknown; status?: unknown }
+        | null
+        | undefined;
+      if (!regRow || typeof regRow.id !== "string" || regRow.id.length === 0) {
+        return jsonResponse({ status: "server_unavailable" }, 503);
+      }
+      if (regRow.status !== "active") {
         return jsonResponse({ status: "visitor_blocked" }, 403);
       }
+      verifiedVisitorId = regRow.id;
+    }
+
+    const { data: blockData, error: blockErr } = await db.rpc(
+      "check_car_visitor_block",
+      {
+        p_card_id: card.id,
+        p_visitor_device_id: verifiedVisitorId,
+      }
+    );
+    if (blockErr) {
+      return jsonResponse({ status: "server_unavailable" }, 503);
+    }
+    const blockRow = Array.isArray(blockData) ? blockData[0] : blockData;
+    if (blockRow?.is_blocked === true) {
+      return jsonResponse({ status: "visitor_blocked" }, 403);
     }
 
     // 3. Verify card visibility via existing get-car-visitor-page
@@ -199,10 +240,8 @@ Deno.serve(async (req: Request) => {
       );
     }
 
-    // 4. Atomically create 120s session (and optional qr_view_opened notification inside DB RPC).
-    //    NOTE: Keeps the deployed 2-arg RPC signature on DEV. Once the review-only migration
-    //    20261219000100_qreza_car_view_session_visitor_block_enforcement.sql is reviewed and applied,
-    //    bind visitor_device_id onto car_view_sessions using bind_car_view_session_visitor.
+    // 4. Atomically create 120s session using the existing 2-arg RPC signature on DEV,
+    //    then immediately bind it to the server-verified visitor_device_id (Fail-Closed).
     const { data, error } = await db.rpc("create_car_view_session", {
       p_session_token_hash: sh,
       p_card_token_hash: ch,
@@ -238,6 +277,22 @@ Deno.serve(async (req: Request) => {
       typeof row.expires_at !== "string" ||
       typeof row.server_now !== "string"
     ) {
+      await revokeSessionBestEffort(db, sh);
+      return jsonResponse({ status: "server_unavailable" }, 503);
+    }
+
+    // 5. Bind session to server-verified visitor_device_id.
+    //    Fail-Closed: if binding fails or returns anything other than true, revoke immediately.
+    const { data: bound, error: bindErr } = await db.rpc(
+      "bind_car_view_session_visitor",
+      {
+        p_session_token_hash: sh,
+        p_visitor_device_id: verifiedVisitorId,
+      }
+    );
+
+    if (bindErr || bound !== true) {
+      await revokeSessionBestEffort(db, sh);
       return jsonResponse({ status: "server_unavailable" }, 503);
     }
 

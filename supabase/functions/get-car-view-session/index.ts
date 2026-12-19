@@ -165,66 +165,64 @@ Deno.serve(async (req: Request) => {
       cardId = card.id;
     }
 
-    // Check session-bound visitor_device_id when available (review-only migration column)
+    // Require session-bound visitor_device_id (Fail-Closed: never serve car data for unbound sessions).
+    // NOTE: Requires verify_car_view_session(text) on DEV to return visitor_device_id uuid.
     const boundVisitorDeviceId =
       typeof row.visitor_device_id === "string" && row.visitor_device_id.length > 0
         ? row.visitor_device_id
         : null;
 
-    if (boundVisitorDeviceId && boundVisitorDeviceId !== visitorRow?.id) {
-      const { data: boundVisitor, error: boundVisitorErr } = await admin
-        .from("car_visitor_devices")
-        .select("id,status")
-        .eq("id", boundVisitorDeviceId)
-        .maybeSingle();
-      if (boundVisitorErr) {
-        return jsonResponse({ status: "server_unavailable" }, 503);
-      }
-      if (boundVisitor && boundVisitor.status !== "active") {
-        await revokeSessionBestEffort(admin, sessionTokenHash);
-        return jsonResponse({ status: "visitor_blocked" }, 403);
-      }
-      const { data: boundBlockData, error: boundBlockErr } = await admin.rpc(
-        "check_car_visitor_block",
-        {
-          p_card_id: cardId,
-          p_visitor_device_id: boundVisitorDeviceId,
-        }
-      );
-      if (boundBlockErr) {
-        return jsonResponse({ status: "server_unavailable" }, 503);
-      }
-      const boundBlockRow = Array.isArray(boundBlockData) ? boundBlockData[0] : boundBlockData;
-      if (boundBlockRow?.is_blocked === true) {
-        await revokeSessionBestEffort(admin, sessionTokenHash);
-        return jsonResponse({ status: "visitor_blocked" }, 403);
-      }
-      // Prevent reusing a session bound to a different visitor identity
+    if (!boundVisitorDeviceId) {
+      await revokeSessionBestEffort(admin, sessionTokenHash);
+      return jsonResponse({ status: "server_unavailable" }, 503);
+    }
+
+    // Check the session-bound visitor's global and per-card block status FIRST so that
+    // clearing localStorage to obtain a fresh visitor_key cannot bypass an active block.
+    const { data: boundVisitor, error: boundVisitorErr } = await admin
+      .from("car_visitor_devices")
+      .select("id,status")
+      .eq("id", boundVisitorDeviceId)
+      .maybeSingle();
+
+    if (boundVisitorErr) {
+      return jsonResponse({ status: "server_unavailable" }, 503);
+    }
+    if (!boundVisitor) {
       await revokeSessionBestEffort(admin, sessionTokenHash);
       return jsonResponse({ status: "session_expired" }, 410);
     }
+    if (boundVisitor.status !== "active") {
+      await revokeSessionBestEffort(admin, sessionTokenHash);
+      return jsonResponse({ status: "visitor_blocked" }, 403);
+    }
 
-    if (visitorRow) {
-      if (visitorRow.status !== "active") {
-        await revokeSessionBestEffort(admin, sessionTokenHash);
-        return jsonResponse({ status: "visitor_blocked" }, 403);
+    const { data: boundBlockData, error: boundBlockErr } = await admin.rpc(
+      "check_car_visitor_block",
+      {
+        p_card_id: cardId,
+        p_visitor_device_id: boundVisitorDeviceId,
       }
+    );
+    if (boundBlockErr) {
+      return jsonResponse({ status: "server_unavailable" }, 503);
+    }
+    const boundBlockRow = Array.isArray(boundBlockData) ? boundBlockData[0] : boundBlockData;
+    if (boundBlockRow?.is_blocked === true) {
+      await revokeSessionBestEffort(admin, sessionTokenHash);
+      return jsonResponse({ status: "visitor_blocked" }, 403);
+    }
 
-      const { data: blockData, error: blockErr } = await admin.rpc(
-        "check_car_visitor_block",
-        {
-          p_card_id: cardId,
-          p_visitor_device_id: visitorRow.id,
-        }
-      );
-      if (blockErr) {
-        return jsonResponse({ status: "server_unavailable" }, 503);
-      }
-      const blockRow = Array.isArray(blockData) ? blockData[0] : blockData;
-      if (blockRow?.is_blocked === true) {
-        await revokeSessionBestEffort(admin, sessionTokenHash);
-        return jsonResponse({ status: "visitor_blocked" }, 403);
-      }
+    // If the caller presents a different blocked visitor key, return visitor_blocked after revoking.
+    if (visitorRow && visitorRow.status !== "active") {
+      await revokeSessionBestEffort(admin, sessionTokenHash);
+      return jsonResponse({ status: "visitor_blocked" }, 403);
+    }
+
+    // Strictly enforce identity match between current visitor (HMAC-derived) and session-bound visitor.
+    if (!visitorRow || visitorRow.id !== boundVisitorDeviceId) {
+      await revokeSessionBestEffort(admin, sessionTokenHash);
+      return jsonResponse({ status: "session_expired" }, 410);
     }
 
     // 2. Fetch live vehicle/owner visibility using server-stored card_token_hash
