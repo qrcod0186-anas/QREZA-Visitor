@@ -6,6 +6,7 @@ import { createClient } from "npm:@supabase/supabase-js@2";
 const HASH_REGEX = /^[a-f0-9]{64}$/;
 const VISITOR_KEY_REGEX = /^[A-Za-z0-9_-]{32,128}$/;
 const ALERT_TYPE_KEY_REGEX = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
+const E164_PHONE_REGEX = /^\+[1-9]\d{6,14}$/;
 const MAX_BODY_BYTES = 8 * 1024;
 const SESSION_TTL_MS = 120_000;
 
@@ -13,6 +14,118 @@ interface CarAlertOption {
   value: string;
   label: string;
   helper: string;
+}
+
+interface PublicCardProfile {
+  ownerDisplayName: string | null;
+  vehicle: {
+    label: string | null;
+    color: string | null;
+    plateHint: string | null;
+  } | null;
+  contact: {
+    phoneAllowed: boolean;
+    phoneE164: string | null;
+    whatsappAllowed: boolean;
+    whatsappPhoneE164: string | null;
+  };
+}
+
+const EMPTY_PUBLIC_CARD_PROFILE: PublicCardProfile = {
+  ownerDisplayName: null,
+  vehicle: null,
+  contact: {
+    phoneAllowed: false,
+    phoneE164: null,
+    whatsappAllowed: false,
+    whatsappPhoneE164: null,
+  },
+};
+
+function cleanOptionalText(raw: unknown, maxLength: number): string | null {
+  if (typeof raw !== "string") {
+    return null;
+  }
+  const cleaned = raw.replace(/[\u0000-\u001F\u007F]/g, "").trim();
+  return cleaned.length > 0 ? cleaned.slice(0, maxLength) : null;
+}
+
+function cleanE164Phone(raw: unknown): string | null {
+  if (typeof raw !== "string") {
+    return null;
+  }
+  const trimmed = raw.trim();
+  return E164_PHONE_REGEX.test(trimmed) ? trimmed : null;
+}
+
+// Fetches public visitor-facing card settings strictly from public.car_vehicle_profiles.
+// Never falls back to account profiles (profiles.display_name / profiles.phone_e164).
+async function fetchPublicCardProfile(
+  admin: ReturnType<typeof createClient>,
+  cardId: string | null
+): Promise<{ ok: true; profile: PublicCardProfile } | { ok: false }> {
+  if (!cardId) {
+    return { ok: false };
+  }
+
+  try {
+    const { data, error } = await admin
+      .from("car_vehicle_profiles")
+      .select(
+        "owner_display_name,show_owner_name,contact_phone_e164,show_phone,whatsapp_phone_e164,show_whatsapp,vehicle_label,vehicle_color,plate_hint,show_vehicle_label,show_vehicle_color,show_plate_hint"
+      )
+      .eq("card_id", cardId)
+      .maybeSingle();
+
+    if (error) {
+      return { ok: false };
+    }
+    if (!data || typeof data !== "object" || Array.isArray(data)) {
+      return { ok: true, profile: EMPTY_PUBLIC_CARD_PROFILE };
+    }
+
+    const rec = data as Record<string, unknown>;
+
+    const ownerDisplayName =
+      rec.show_owner_name === true ? cleanOptionalText(rec.owner_display_name, 120) : null;
+
+    const vehicleLabel =
+      rec.show_vehicle_label === true ? cleanOptionalText(rec.vehicle_label, 120) : null;
+    const vehicleColor =
+      rec.show_vehicle_color === true ? cleanOptionalText(rec.vehicle_color, 60) : null;
+    const plateHint =
+      rec.show_plate_hint === true ? cleanOptionalText(rec.plate_hint, 40) : null;
+
+    const hasVehicle =
+      vehicleLabel !== null || vehicleColor !== null || plateHint !== null;
+
+    const phoneE164 =
+      rec.show_phone === true ? cleanE164Phone(rec.contact_phone_e164) : null;
+    const whatsappPhoneE164 =
+      rec.show_whatsapp === true ? cleanE164Phone(rec.whatsapp_phone_e164) : null;
+
+    return {
+      ok: true,
+      profile: {
+        ownerDisplayName,
+        vehicle: hasVehicle
+          ? {
+              label: vehicleLabel,
+              color: vehicleColor,
+              plateHint,
+            }
+          : null,
+        contact: {
+          phoneAllowed: phoneE164 !== null,
+          phoneE164,
+          whatsappAllowed: whatsappPhoneE164 !== null,
+          whatsappPhoneE164,
+        },
+      },
+    };
+  } catch {
+    return { ok: false };
+  }
 }
 
 function sanitizeCarAlertOptions(raw: unknown): CarAlertOption[] {
@@ -428,15 +541,24 @@ Deno.serve(async (req: Request) => {
       );
     }
 
-    // 3. Fetch ONLY active alert types allowed by the card owner (never cached/shared across cards)
-    const { alertTypes, alertTypesError } = await fetchAllowedCardAlertTypes(
-      admin,
-      cardId
-    );
+    // 3. Fetch public card profile strictly from public.car_vehicle_profiles (never from profiles
+    //    or get-car-visitor-page payload) AND active alert types allowed by the card owner.
+    const [profileResult, { alertTypes, alertTypesError }] = await Promise.all([
+      fetchPublicCardProfile(admin, cardId),
+      fetchAllowedCardAlertTypes(admin, cardId),
+    ]);
+
+    if (!profileResult.ok) {
+      return jsonResponse({ status: "server_unavailable" }, 503);
+    }
 
     return jsonResponse(
       {
-        ...cardPayload,
+        status: "valid",
+        service: "car",
+        ownerDisplayName: profileResult.profile.ownerDisplayName,
+        vehicle: profileResult.profile.vehicle,
+        contact: profileResult.profile.contact,
         alertTypes,
         alertTypesError,
         viewSession: {

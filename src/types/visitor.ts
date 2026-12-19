@@ -46,6 +46,8 @@ export interface CarVehiclePublicSummary {
 export interface CarContactPublicInfo {
   phoneAllowed: boolean;
   phoneE164: string | null;
+  whatsappAllowed: boolean;
+  whatsappPhoneE164: string | null;
 }
 
 export interface CarViewSessionInfo {

@@ -1,6 +1,7 @@
 import type {
   CarAlertOption,
   CarAlertType,
+  CarContactPublicInfo,
   CarViewSessionInfo,
   CarVisitorPublicData,
   CreateCarSessionResult,
@@ -11,6 +12,56 @@ import type {
 import {getOrCreateVisitorKey} from './visitorIdentity';
 
 const ALERT_TYPE_KEY_REGEX = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
+const E164_PHONE_REGEX = /^\+[1-9]\d{6,14}$/;
+
+function parsePublicContact(raw: unknown): CarContactPublicInfo {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return {
+      phoneAllowed: false,
+      phoneE164: null,
+      whatsappAllowed: false,
+      whatsappPhoneE164: null,
+    };
+  }
+  const rec = raw as Record<string, unknown>;
+  const phoneRaw =
+    rec.phoneAllowed === true && typeof rec.phoneE164 === 'string'
+      ? rec.phoneE164.trim()
+      : null;
+  const phoneE164 =
+    phoneRaw && E164_PHONE_REGEX.test(phoneRaw) ? phoneRaw : null;
+
+  const whatsappRaw =
+    rec.whatsappAllowed === true && typeof rec.whatsappPhoneE164 === 'string'
+      ? rec.whatsappPhoneE164.trim()
+      : null;
+  const whatsappPhoneE164 =
+    whatsappRaw && E164_PHONE_REGEX.test(whatsappRaw) ? whatsappRaw : null;
+
+  return {
+    phoneAllowed: phoneE164 !== null,
+    phoneE164,
+    whatsappAllowed: whatsappPhoneE164 !== null,
+    whatsappPhoneE164,
+  };
+}
+
+export function buildWhatsAppUrl(
+  whatsappPhoneE164: string | null | undefined
+): string | null {
+  if (typeof whatsappPhoneE164 !== 'string') {
+    return null;
+  }
+  const trimmed = whatsappPhoneE164.trim();
+  if (!E164_PHONE_REGEX.test(trimmed)) {
+    return null;
+  }
+  const digits = trimmed.replace(/\D/g, '');
+  if (!/^[1-9]\d{6,14}$/.test(digits)) {
+    return null;
+  }
+  return `https://wa.me/${digits}`;
+}
 
 function parseAlertTypesPayload(data: {
   alertTypes?: unknown;
@@ -182,15 +233,12 @@ export async function resolveCarViewSession(
     return {
       status: 'valid',
       service: 'car',
-      ownerDisplayName: data.ownerDisplayName ?? null,
+      ownerDisplayName:
+        typeof data.ownerDisplayName === 'string' && data.ownerDisplayName.trim()
+          ? data.ownerDisplayName.trim()
+          : null,
       vehicle: data.vehicle ?? null,
-      contact: {
-        phoneAllowed: Boolean(data.contact?.phoneAllowed && data.contact?.phoneE164),
-        phoneE164:
-          data.contact?.phoneAllowed && data.contact?.phoneE164
-            ? data.contact.phoneE164
-            : null,
-      },
+      contact: parsePublicContact(data.contact),
       viewSession,
       alertTypes,
       alertTypesError,
@@ -255,15 +303,12 @@ export async function resolveCarVisitorPage(
     return {
       status: 'valid',
       service: 'car',
-      ownerDisplayName: data.ownerDisplayName ?? null,
+      ownerDisplayName:
+        typeof data.ownerDisplayName === 'string' && data.ownerDisplayName.trim()
+          ? data.ownerDisplayName.trim()
+          : null,
       vehicle: data.vehicle ?? null,
-      contact: {
-        phoneAllowed: Boolean(data.contact?.phoneAllowed && data.contact?.phoneE164),
-        phoneE164:
-          data.contact?.phoneAllowed && data.contact?.phoneE164
-            ? data.contact.phoneE164
-            : null,
-      },
+      contact: parsePublicContact(data.contact),
       viewSession,
       alertTypes,
       alertTypesError,

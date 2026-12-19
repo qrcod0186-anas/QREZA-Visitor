@@ -8,6 +8,7 @@ import {
   Clock,
   Lightbulb,
   Lock,
+  MessageCircle,
   MessageSquare,
   Phone,
   RefreshCw,
@@ -21,6 +22,7 @@ import {
 import {useCallback, useEffect, useId, useRef, useState} from 'react';
 import {TurnstileWidget} from '../../components/TurnstileWidget';
 import {
+  buildWhatsAppUrl,
   invalidateCarViewSession,
   resolveCarViewSession,
   submitCarVisitorAlert,
@@ -325,6 +327,16 @@ export function CarVisitorPage({sessionToken, onNavigateHome}: CarVisitorPagePro
     publicData.contact?.phoneAllowed && publicData.contact?.phoneE164
   );
   const phoneE164 = phoneAllowed ? publicData.contact?.phoneE164 ?? null : null;
+  const whatsappAllowed = Boolean(
+    publicData.contact?.whatsappAllowed && publicData.contact?.whatsappPhoneE164
+  );
+  const whatsappPhoneE164 = whatsappAllowed
+    ? publicData.contact?.whatsappPhoneE164 ?? null
+    : null;
+  const whatsappUrl = whatsappAllowed ? buildWhatsAppUrl(whatsappPhoneE164) : null;
+  const hasAnyDirectContact = Boolean(
+    (phoneAllowed && phoneE164) || (whatsappUrl && whatsappPhoneE164)
+  );
   const trimmedOtherDetails = otherDetails.trim();
   const hasAnyIdentitySpec = Boolean(
     publicData.ownerDisplayName ||
@@ -619,26 +631,51 @@ export function CarVisitorPage({sessionToken, onNavigateHome}: CarVisitorPagePro
             </p>
           )}
 
-          {phoneAllowed && phoneE164 ? (
-            <div className="mt-1 border-t border-[rgba(255,255,255,0.06)] pt-3">
-              <a
-                href={`tel:${phoneE164}`}
-                dir="ltr"
-                className="qreza-gold-btn text-[0.95rem] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#E8CD8C]"
-              >
-                <Phone className="h-[18px] w-[18px]" aria-hidden="true" />
-                <span>الاتصال بالمالك</span>
-              </a>
-              <p
-                dir="ltr"
-                className="mt-2 text-center font-mono text-xs tabular-nums text-[#9A968F]"
-              >
-                {phoneE164}
-              </p>
+          {hasAnyDirectContact ? (
+            <div className="mt-1 space-y-3 border-t border-[rgba(255,255,255,0.06)] pt-3">
+              {phoneAllowed && phoneE164 && (
+                <div>
+                  <a
+                    href={`tel:${phoneE164}`}
+                    dir="ltr"
+                    className="qreza-gold-btn text-[0.95rem] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#E8CD8C]"
+                  >
+                    <Phone className="h-[18px] w-[18px]" aria-hidden="true" />
+                    <span>الاتصال بالمالك</span>
+                  </a>
+                  <p
+                    dir="ltr"
+                    className="mt-1.5 text-center font-mono text-xs tabular-nums text-[#9A968F]"
+                  >
+                    {phoneE164}
+                  </p>
+                </div>
+              )}
+
+              {whatsappUrl && whatsappPhoneE164 && (
+                <div>
+                  <a
+                    href={whatsappUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    dir="ltr"
+                    className="flex min-h-[52px] w-full items-center justify-center gap-2.5 rounded-[14px] border border-[rgba(78,159,114,0.48)] bg-[rgba(78,159,114,0.12)] px-4 py-3 text-[0.95rem] font-extrabold text-[#7AD1A0] transition-colors hover:bg-[rgba(78,159,114,0.2)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7AD1A0]"
+                  >
+                    <MessageCircle className="h-[18px] w-[18px]" aria-hidden="true" />
+                    <span>التواصل عبر واتساب</span>
+                  </a>
+                  <p
+                    dir="ltr"
+                    className="mt-1.5 text-center font-mono text-xs tabular-nums text-[#9A968F]"
+                  >
+                    {whatsappPhoneE164}
+                  </p>
+                </div>
+              )}
             </div>
           ) : (
             <p className="border-t border-[rgba(255,255,255,0.06)] pt-2.5 text-[0.76rem] text-[#6E6A63]">
-              الاتصال الهاتفي المباشر غير مفعّل لهذا الكارت — يمكنك إرسال تنبيه فوري بالأسفل دون كشف هويتك.
+              الاتصال المباشر غير مفعّل لهذا الكارت — يمكنك إرسال تنبيه فوري بالأسفل دون كشف هويتك.
             </p>
           )}
         </div>
