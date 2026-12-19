@@ -2,6 +2,7 @@ import {
   AlertCircle,
   AlertTriangle,
   Ban,
+  Bell,
   CheckCircle2,
   ChevronLeft,
   Clock,
@@ -9,6 +10,7 @@ import {
   Lock,
   MessageSquare,
   Phone,
+  RefreshCw,
   Send,
   Shield,
   ShieldAlert,
@@ -27,6 +29,7 @@ import {collectVisitorDeviceMetadata} from '../../lib/visitorDeviceMetadata';
 import {getOrCreateVisitorKey} from '../../lib/visitorIdentity';
 import type {
   AlertSubmissionStatus,
+  CarAlertOption,
   CarAlertType,
   CarVisitorPublicData,
   VisitorPageStatus,
@@ -47,41 +50,7 @@ function formatCountdown(totalSeconds: number): string {
   return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
 }
 
-type DesignCardId = 'blocking' | 'lights' | 'condition' | 'other';
-
-interface DesignAlertCard {
-  id: DesignCardId;
-  title: string;
-  hint: string;
-  defaultAlertType: CarAlertType;
-}
-
-const DESIGN_ALERT_CARDS: readonly DesignAlertCard[] = [
-  {
-    id: 'blocking',
-    title: 'السيارة تعيق المرور',
-    hint: 'طلب تحريك السيارة أو إفساح الطريق',
-    defaultAlertType: 'blocking_road',
-  },
-  {
-    id: 'lights',
-    title: 'الأنوار ما زالت تعمل',
-    hint: 'تنبيه لتفادي نفاد بطارية السيارة',
-    defaultAlertType: 'lights_on',
-  },
-  {
-    id: 'condition',
-    title: 'تنبيه بخصوص السيارة',
-    hint: 'أبواب مفتوحة، ضرر بالمركبة، أو ملاحظة طارئة',
-    defaultAlertType: 'doors_open',
-  },
-  {
-    id: 'other',
-    title: 'رسالة أخرى',
-    hint: 'كتابة رسالة مخصصة لصاحب المركبة',
-    defaultAlertType: 'other',
-  },
-] as const;
+const OTHER_ALERT_TYPE_KEY = 'other';
 
 const OTHER_QUICK_CHIPS: readonly string[] = [
   'نافذة السيارة مفتوحة',
@@ -98,7 +67,6 @@ export function CarVisitorPage({sessionToken, onNavigateHome}: CarVisitorPagePro
   const [remainingSeconds, setRemainingSeconds] = useState<number | null>(null);
 
   // Alert workflow state — strictly scoped and reset per sessionToken
-  const [selectedCardId, setSelectedCardId] = useState<DesignCardId | null>(null);
   const [selectedAlert, setSelectedAlert] = useState<CarAlertType | null>(null);
   const [otherDetails, setOtherDetails] = useState('');
   const [detailsValidationError, setDetailsValidationError] = useState<string | null>(null);
@@ -146,7 +114,6 @@ export function CarVisitorPage({sessionToken, onNavigateHome}: CarVisitorPagePro
 
       setPublicData(null);
       setRemainingSeconds(0);
-      setSelectedCardId(null);
       setSelectedAlert(null);
       setOtherDetails('');
       setDetailsValidationError(null);
@@ -174,7 +141,6 @@ export function CarVisitorPage({sessionToken, onNavigateHome}: CarVisitorPagePro
       setPageStatus('loading');
       setPublicData(null);
       setRemainingSeconds(null);
-      setSelectedCardId(null);
       setSelectedAlert(null);
       setOtherDetails('');
       setDetailsValidationError(null);
@@ -367,18 +333,22 @@ export function CarVisitorPage({sessionToken, onNavigateHome}: CarVisitorPagePro
       publicData.vehicle?.plateHint
   );
 
-  const handleSelectCard = (card: DesignAlertCard) => {
+  const alertOptions: readonly CarAlertOption[] = publicData.alertTypes ?? [];
+  const alertTypesError = Boolean(publicData.alertTypesError);
+  const hasOtherOption = alertOptions.some((item) => item.value === OTHER_ALERT_TYPE_KEY);
+  const isOtherSelected = selectedAlert === OTHER_ALERT_TYPE_KEY;
+
+  const handleSelectOption = (option: CarAlertOption) => {
     if (isSubmittingRef.current) {
       return;
     }
 
-    if (selectedCardId === card.id) {
+    if (selectedAlert === option.value) {
       handleCloseComposer();
       return;
     }
 
-    setSelectedCardId(card.id);
-    setSelectedAlert(card.defaultAlertType);
+    setSelectedAlert(option.value);
     setDetailsValidationError(null);
     setSubmissionStatus('confirming');
     setTurnstileToken(null);
@@ -393,7 +363,6 @@ export function CarVisitorPage({sessionToken, onNavigateHome}: CarVisitorPagePro
     if (isSubmittingRef.current) {
       return;
     }
-    setSelectedCardId(null);
     setSelectedAlert(null);
     setDetailsValidationError(null);
     setSubmissionStatus('idle');
@@ -401,13 +370,14 @@ export function CarVisitorPage({sessionToken, onNavigateHome}: CarVisitorPagePro
   };
 
   const handleSwitchToOther = () => {
-    if (isSubmittingRef.current) {
+    if (isSubmittingRef.current || !hasOtherOption) {
       return;
     }
-    setSelectedCardId('other');
-    setSelectedAlert('other');
+    setSelectedAlert(OTHER_ALERT_TYPE_KEY);
     setDetailsValidationError(null);
     setSubmissionStatus('confirming');
+    setTurnstileToken(null);
+    setTurnstileResetNonce((n) => n + 1);
   };
 
   const handleChipAppend = (chipText: string) => {
@@ -443,7 +413,12 @@ export function CarVisitorPage({sessionToken, onNavigateHome}: CarVisitorPagePro
       return;
     }
 
-    if (selectedAlert === 'other') {
+    if (!alertOptions.some((option) => option.value === selectedAlert)) {
+      setSubmissionStatus('alert_type_not_allowed');
+      return;
+    }
+
+    if (selectedAlert === OTHER_ALERT_TYPE_KEY) {
       if (trimmedOtherDetails.length === 0) {
         setDetailsValidationError('يرجى كتابة رسالة قصيرة توضح سبب التواصل.');
         return;
@@ -479,7 +454,7 @@ export function CarVisitorPage({sessionToken, onNavigateHome}: CarVisitorPagePro
         sessionToken,
         visitorKey,
         alertType: selectedAlert,
-        details: selectedAlert === 'other' ? trimmedOtherDetails : '',
+        details: selectedAlert === OTHER_ALERT_TYPE_KEY ? trimmedOtherDetails : '',
         turnstileToken,
         deviceMetadata,
         signal: controller.signal,
@@ -501,7 +476,6 @@ export function CarVisitorPage({sessionToken, onNavigateHome}: CarVisitorPagePro
         wallDeadlineRef.current = null;
         setPublicData(null);
         setRemainingSeconds(0);
-        setSelectedCardId(null);
         setSelectedAlert(null);
         setOtherDetails('');
         setDetailsValidationError(null);
@@ -535,7 +509,6 @@ export function CarVisitorPage({sessionToken, onNavigateHome}: CarVisitorPagePro
   };
 
   const handleResetAfterOutcome = () => {
-    setSelectedCardId(null);
     setSelectedAlert(null);
     setOtherDetails('');
     setDetailsValidationError(null);
@@ -544,16 +517,19 @@ export function CarVisitorPage({sessionToken, onNavigateHome}: CarVisitorPagePro
     setTurnstileResetNonce((n) => n + 1);
   };
 
-  const renderCardIcon = (id: DesignCardId) => {
-    switch (id) {
-      case 'blocking':
+  const renderOptionIcon = (alertType: CarAlertType) => {
+    switch (alertType) {
+      case 'blocking_road':
         return <Slash className="h-[21px] w-[21px]" aria-hidden="true" />;
-      case 'lights':
+      case 'lights_on':
         return <Lightbulb className="h-[21px] w-[21px]" aria-hidden="true" />;
-      case 'condition':
+      case 'doors_open':
+      case 'vehicle_damaged':
         return <AlertTriangle className="h-[21px] w-[21px]" aria-hidden="true" />;
-      case 'other':
+      case OTHER_ALERT_TYPE_KEY:
         return <MessageSquare className="h-[21px] w-[21px]" aria-hidden="true" />;
+      default:
+        return <Bell className="h-[21px] w-[21px]" aria-hidden="true" />;
     }
   };
 
@@ -693,7 +669,7 @@ export function CarVisitorPage({sessionToken, onNavigateHome}: CarVisitorPagePro
               تم إرسال التنبيه بنجاح
             </h3>
             <p className="mt-1.5 text-[0.88rem] leading-relaxed text-[#9A968F]">
-              وصل إشعار «{selectedAlert ? getCarAlertLabel(selectedAlert) : 'التنبيه'}» إلى مالك السيارة دون كشف هويتك أو رقم هاتفك.
+              وصل إشعار «{selectedAlert ? getCarAlertLabel(selectedAlert, alertOptions) : 'التنبيه'}» إلى مالك السيارة دون كشف هويتك أو رقم هاتفك.
             </p>
             <button
               type="button"
@@ -720,60 +696,104 @@ export function CarVisitorPage({sessionToken, onNavigateHome}: CarVisitorPagePro
           </div>
         ) : (
           <>
-            {/* 4 Luxury Alert Option Cards */}
-            <div
-              className="grid grid-cols-1 gap-[11px]"
-              role="radiogroup"
-              aria-label="خيارات التنبيه"
-            >
-              {DESIGN_ALERT_CARDS.map((card) => {
-                const isSelected = selectedCardId === card.id;
-                return (
-                  <button
-                    key={card.id}
-                    type="button"
-                    role="radio"
-                    aria-checked={isSelected}
-                    disabled={submissionStatus === 'submitting'}
-                    onClick={() => handleSelectCard(card)}
-                    className={`qreza-alert-btn focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#D4AF62] disabled:cursor-not-allowed disabled:opacity-60 ${
-                      isSelected ? 'is-selected' : ''
-                    }`}
-                  >
-                    <div className="flex items-center gap-3.5">
-                      <div
-                        className={`flex h-[42px] w-[42px] shrink-0 items-center justify-center rounded-xl border transition-colors ${
-                          isSelected
-                            ? 'border-[#E8CD8C] bg-[#D4AF62] text-[#101010]'
-                            : 'border-[rgba(212,175,98,0.18)] bg-[rgba(212,175,98,0.08)] text-[#D4AF62]'
-                        }`}
-                      >
-                        {renderCardIcon(card.id)}
-                      </div>
-                      <div className="flex flex-col">
-                        <span className="text-[0.98rem] font-bold leading-snug text-[#F2F0EB]">
-                          {card.title}
-                        </span>
-                        <span className="mt-0.5 text-[0.78rem] text-[#9A968F]">
-                          {card.hint}
-                        </span>
-                      </div>
-                    </div>
-                    <ChevronLeft
-                      className={`h-[18px] w-[18px] shrink-0 transition-transform ${
-                        isSelected
-                          ? '-rotate-90 text-[#D4AF62]'
-                          : 'text-[#6E6A63]'
+            {/* Dynamic Alert Option Cards from Server */}
+            {alertTypesError ? (
+              <div
+                role="alert"
+                className="rounded-[20px] border border-[rgba(201,91,91,0.35)] bg-[#1D1D1D] px-5 py-6 text-center"
+              >
+                <AlertCircle
+                  className="mx-auto mb-3 h-7 w-7 text-[#C95B5B]"
+                  aria-hidden="true"
+                />
+                <p className="text-[0.94rem] font-bold text-[#F2F0EB]">
+                  تعذر جلب أنواع التنبيه المتاحة لهذه البطاقة حاليًا
+                </p>
+                <p className="mt-1.5 text-[0.82rem] leading-relaxed text-[#9A968F]">
+                  يُرجى التحقق من الاتصال وإعادة المحاولة لعرض الخيارات المسموح بها.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setReloadNonce((n) => n + 1)}
+                  className="mt-4 inline-flex min-h-[42px] items-center justify-center gap-2 rounded-full border border-[rgba(212,175,98,0.55)] bg-transparent px-5 py-2 text-[0.85rem] font-bold text-[#E8CD8C] transition-colors hover:bg-[rgba(212,175,98,0.14)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#D4AF62]"
+                >
+                  <RefreshCw className="h-4 w-4" aria-hidden="true" />
+                  <span>إعادة المحاولة</span>
+                </button>
+              </div>
+            ) : alertOptions.length === 0 ? (
+              <div
+                role="status"
+                className="rounded-[20px] border border-[rgba(212,175,98,0.28)] bg-[#1D1D1D] px-5 py-6 text-center"
+              >
+                <Bell
+                  className="mx-auto mb-3 h-7 w-7 text-[#D4AF62]"
+                  aria-hidden="true"
+                />
+                <p className="text-[0.94rem] font-bold text-[#F2F0EB]">
+                  لا توجد أنواع تنبيه متاحة لهذه البطاقة حاليًا
+                </p>
+                <p className="mt-1.5 text-[0.82rem] leading-relaxed text-[#9A968F]">
+                  لم يُتح مالك البطاقة أي نوع تنبيه في الوقت الحالي.
+                </p>
+              </div>
+            ) : (
+              <div
+                className="grid grid-cols-1 gap-[11px]"
+                role="radiogroup"
+                aria-label="خيارات التنبيه"
+              >
+                {alertOptions.map((option) => {
+                  const isSelected = selectedAlert === option.value;
+                  return (
+                    <button
+                      key={option.value}
+                      type="button"
+                      role="radio"
+                      aria-checked={isSelected}
+                      disabled={submissionStatus === 'submitting'}
+                      onClick={() => handleSelectOption(option)}
+                      className={`qreza-alert-btn focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#D4AF62] disabled:cursor-not-allowed disabled:opacity-60 ${
+                        isSelected ? 'is-selected' : ''
                       }`}
-                      aria-hidden="true"
-                    />
-                  </button>
-                );
-              })}
-            </div>
+                    >
+                      <div className="flex items-center gap-3.5">
+                        <div
+                          className={`flex h-[42px] w-[42px] shrink-0 items-center justify-center rounded-xl border transition-colors ${
+                            isSelected
+                              ? 'border-[#E8CD8C] bg-[#D4AF62] text-[#101010]'
+                              : 'border-[rgba(212,175,98,0.18)] bg-[rgba(212,175,98,0.08)] text-[#D4AF62]'
+                          }`}
+                        >
+                          {renderOptionIcon(option.value)}
+                        </div>
+                        <div className="flex flex-col">
+                          <span className="text-[0.98rem] font-bold leading-snug text-[#F2F0EB]">
+                            {option.label}
+                          </span>
+                          {option.helper && (
+                            <span className="mt-0.5 text-[0.78rem] text-[#9A968F]">
+                              {option.helper}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                      <ChevronLeft
+                        className={`h-[18px] w-[18px] shrink-0 transition-transform ${
+                          isSelected
+                            ? '-rotate-90 text-[#D4AF62]'
+                            : 'text-[#6E6A63]'
+                        }`}
+                        aria-hidden="true"
+                      />
+                    </button>
+                  );
+                })}
+              </div>
+            )}
 
             {/* Interactive Alert Composer Drawer */}
-            {selectedCardId && selectedAlert && (
+            {!alertTypesError && selectedAlert && (
               <div ref={composerRef} className="mt-[18px]">
                 <form
                   onSubmit={handleSubmitAlert}
@@ -782,7 +802,7 @@ export function CarVisitorPage({sessionToken, onNavigateHome}: CarVisitorPagePro
                 >
                   <div className="mb-3.5 flex items-center justify-between gap-2">
                     <span className="inline-flex items-center gap-1.5 text-[0.84rem] font-bold text-[#E8CD8C]">
-                      نوع التنبيه: {getCarAlertLabel(selectedAlert)}
+                      نوع التنبيه: {getCarAlertLabel(selectedAlert, alertOptions)}
                     </span>
                     <button
                       type="button"
@@ -795,43 +815,8 @@ export function CarVisitorPage({sessionToken, onNavigateHome}: CarVisitorPagePro
                     </button>
                   </div>
 
-                  {/* Condition card sub-selection mapped strictly to existing server enums */}
-                  {selectedCardId === 'condition' && (
-                    <div className="mb-4">
-                      <span className="mb-2 block text-[0.82rem] font-semibold text-[#9A968F]">
-                        حدد نوع الحالة المطلوب إرسالها
-                      </span>
-                      <div className="flex flex-wrap gap-2">
-                        <button
-                          type="button"
-                          disabled={submissionStatus === 'submitting'}
-                          onClick={() => setSelectedAlert('doors_open')}
-                          className={`min-h-[40px] rounded-full border px-3.5 py-1.5 text-[0.8rem] transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#D4AF62] ${
-                            selectedAlert === 'doors_open'
-                              ? 'border-[#D4AF62] bg-[rgba(212,175,98,0.14)] font-bold text-[#E8CD8C]'
-                              : 'border-[rgba(255,255,255,0.06)] bg-[#141414] text-[#9A968F] hover:border-[rgba(212,175,98,0.22)] hover:text-[#F2F0EB]'
-                          }`}
-                        >
-                          أبواب أو نافذة مفتوحة
-                        </button>
-                        <button
-                          type="button"
-                          disabled={submissionStatus === 'submitting'}
-                          onClick={() => setSelectedAlert('vehicle_damaged')}
-                          className={`min-h-[40px] rounded-full border px-3.5 py-1.5 text-[0.8rem] transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#D4AF62] ${
-                            selectedAlert === 'vehicle_damaged'
-                              ? 'border-[#D4AF62] bg-[rgba(212,175,98,0.14)] font-bold text-[#E8CD8C]'
-                              : 'border-[rgba(255,255,255,0.06)] bg-[#141414] text-[#9A968F] hover:border-[rgba(212,175,98,0.22)] hover:text-[#F2F0EB]'
-                          }`}
-                        >
-                          السيارة تعرضت للضرر
-                        </button>
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Custom details field & quick chips when "other" is selected */}
-                  {selectedAlert === 'other' ? (
+                  {/* Custom details field & quick chips strictly when "other" is selected */}
+                  {isOtherSelected ? (
                     <>
                       <div className="mb-3.5">
                         <span className="mb-2 block text-[0.82rem] font-semibold text-[#9A968F]">
@@ -894,14 +879,16 @@ export function CarVisitorPage({sessionToken, onNavigateHome}: CarVisitorPagePro
                   ) : (
                     <div className="mb-4 rounded-[14px] border border-[rgba(255,255,255,0.06)] bg-[#141414] p-3.5 text-[0.8rem] leading-relaxed text-[#9A968F]">
                       <p>سيُرسل هذا التنبيه مباشرةً إلى صاحب السيارة دون كشف هويتك.</p>
-                      <button
-                        type="button"
-                        disabled={submissionStatus === 'submitting'}
-                        onClick={handleSwitchToOther}
-                        className="mt-1.5 inline-flex min-h-[36px] items-center text-[0.78rem] font-bold text-[#D4AF62] underline-offset-4 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#D4AF62]"
-                      >
-                        أو كتابة رسالة مخصصة
-                      </button>
+                      {hasOtherOption && (
+                        <button
+                          type="button"
+                          disabled={submissionStatus === 'submitting'}
+                          onClick={handleSwitchToOther}
+                          className="mt-1.5 inline-flex min-h-[36px] items-center text-[0.78rem] font-bold text-[#D4AF62] underline-offset-4 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#D4AF62]"
+                        >
+                          أو كتابة رسالة مخصصة
+                        </button>
+                      )}
                     </div>
                   )}
 
@@ -938,6 +925,55 @@ export function CarVisitorPage({sessionToken, onNavigateHome}: CarVisitorPagePro
                       <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-[#C95B5B]" aria-hidden="true" />
                       <span>
                         فشل التحقق الأمني أو انتهت صلاحيته، يُرجى إكمال التحقق ثم إعادة الإرسال.
+                      </span>
+                    </div>
+                  )}
+
+                  {(submissionStatus === 'alert_type_inactive' ||
+                    submissionStatus === 'alert_type_not_allowed') && (
+                    <div
+                      role="alert"
+                      className="mb-4 flex items-start gap-2 rounded-xl border border-[rgba(212,175,98,0.35)] bg-[rgba(212,175,98,0.1)] p-3 text-[0.82rem] text-[#E8CD8C]"
+                    >
+                      <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                      <div className="flex-1">
+                        <p>
+                          {submissionStatus === 'alert_type_inactive'
+                            ? 'نوع التنبيه المختار غير نشط حاليًا، يُرجى تحديث القائمة واختيار نوع آخر.'
+                            : 'نوع التنبيه المختار غير مسموح به لهذه البطاقة حاليًا، يُرجى اختيار نوع آخر متاح.'}
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => setReloadNonce((n) => n + 1)}
+                          className="mt-1.5 inline-flex items-center gap-1 text-[0.78rem] font-bold text-[#E8CD8C] underline underline-offset-4"
+                        >
+                          <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>تحديث قائمة التنبيهات</span>
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {submissionStatus === 'alert_types_unavailable' && (
+                    <div
+                      role="alert"
+                      className="mb-4 flex items-start gap-2 rounded-xl border border-[rgba(201,91,91,0.35)] bg-[rgba(201,91,91,0.12)] p-3 text-[0.82rem] text-[#F2F0EB]"
+                    >
+                      <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-[#C95B5B]" aria-hidden="true" />
+                      <span>
+                        تعذر التحقق من أنواع التنبيه المتاحة حاليًا، يُرجى المحاولة مرة أخرى لاحقًا.
+                      </span>
+                    </div>
+                  )}
+
+                  {submissionStatus === 'invalid_details' && (
+                    <div
+                      role="alert"
+                      className="mb-4 flex items-start gap-2 rounded-xl border border-[rgba(201,91,91,0.35)] bg-[rgba(201,91,91,0.12)] p-3 text-[0.82rem] text-[#F2F0EB]"
+                    >
+                      <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-[#C95B5B]" aria-hidden="true" />
+                      <span>
+                        يرجى كتابة رسالة صالحة لا تتجاوز {MAX_OTHER_DETAILS_LENGTH} حرف.
                       </span>
                     </div>
                   )}

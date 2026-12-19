@@ -5,8 +5,120 @@ import { createClient } from "npm:@supabase/supabase-js@2";
 
 const HASH_REGEX = /^[a-f0-9]{64}$/;
 const VISITOR_KEY_REGEX = /^[A-Za-z0-9_-]{32,128}$/;
+const ALERT_TYPE_KEY_REGEX = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
 const MAX_BODY_BYTES = 8 * 1024;
 const SESSION_TTL_MS = 120_000;
+
+interface CarAlertOption {
+  value: string;
+  label: string;
+  helper: string;
+}
+
+function sanitizeCarAlertOptions(raw: unknown): CarAlertOption[] {
+  if (!Array.isArray(raw)) {
+    return [];
+  }
+  const seen = new Set<string>();
+  const out: CarAlertOption[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) {
+      continue;
+    }
+    const rec = item as Record<string, unknown>;
+    const rawKey =
+      typeof rec.value === "string"
+        ? rec.value
+        : typeof rec.alert_type_key === "string"
+          ? rec.alert_type_key
+          : "";
+    const value = rawKey.trim();
+    if (!ALERT_TYPE_KEY_REGEX.test(value) || seen.has(value)) {
+      continue;
+    }
+    const rawLabel =
+      typeof rec.label === "string"
+        ? rec.label
+        : typeof rec.title_ar === "string"
+          ? rec.title_ar
+          : "";
+    const label = rawLabel.replace(/[\u0000-\u001F\u007F]/g, "").trim().slice(0, 120);
+    if (!label) {
+      continue;
+    }
+    const rawHelper =
+      typeof rec.helper === "string"
+        ? rec.helper
+        : typeof rec.helper_ar === "string"
+          ? rec.helper_ar
+          : "";
+    const helper = rawHelper.replace(/[\u0000-\u001F\u007F]/g, "").trim().slice(0, 240);
+    seen.add(value);
+    out.push({ value, label, helper });
+  }
+  return out;
+}
+
+// Fetches ONLY active alert types from car_alert_types that are enabled for this cardId
+// in car_card_alert_type_preferences.
+// NOTE: Confirm exact column names on live Supabase DEV before deploying:
+//   - public.car_alert_types: alert_type_key, title_ar, helper_ar, is_active, sort_order
+//   - public.car_card_alert_type_preferences: card_id, alert_type_key, is_enabled
+async function fetchAllowedCardAlertTypes(
+  admin: ReturnType<typeof createClient>,
+  cardId: string | null,
+  cardPayload: Record<string, unknown>
+): Promise<{ alertTypes: CarAlertOption[]; alertTypesError: boolean }> {
+  if (Array.isArray(cardPayload.alertTypes)) {
+    return {
+      alertTypes: sanitizeCarAlertOptions(cardPayload.alertTypes),
+      alertTypesError: false,
+    };
+  }
+  if (!cardId) {
+    return { alertTypes: [], alertTypesError: true };
+  }
+
+  try {
+    const [typesRes, prefsRes] = await Promise.all([
+      admin
+        .from("car_alert_types")
+        .select("alert_type_key,title_ar,helper_ar,sort_order")
+        .eq("is_active", true)
+        .order("sort_order", { ascending: true }),
+      admin
+        .from("car_card_alert_type_preferences")
+        .select("alert_type_key,is_enabled")
+        .eq("card_id", cardId)
+        .eq("is_enabled", true),
+    ]);
+
+    if (typesRes.error || prefsRes.error || !Array.isArray(typesRes.data) || !Array.isArray(prefsRes.data)) {
+      return { alertTypes: [], alertTypesError: true };
+    }
+
+    const enabledKeys = new Set<string>();
+    for (const pref of prefsRes.data as Array<Record<string, unknown>>) {
+      if (pref.is_enabled === true && typeof pref.alert_type_key === "string") {
+        const key = pref.alert_type_key.trim();
+        if (ALERT_TYPE_KEY_REGEX.test(key)) {
+          enabledKeys.add(key);
+        }
+      }
+    }
+
+    const allowedRaw = (typesRes.data as Array<Record<string, unknown>>).filter(
+      (row) => typeof row.alert_type_key === "string" && enabledKeys.has(row.alert_type_key.trim())
+    );
+
+    return {
+      alertTypes: sanitizeCarAlertOptions(allowedRaw),
+      alertTypesError: false,
+    };
+  } catch {
+    return { alertTypes: [], alertTypesError: true };
+  }
+}
 
 const BASE_HEADERS = {
   "Content-Type": "application/json",
@@ -304,9 +416,18 @@ Deno.serve(async (req: Request) => {
       );
     }
 
+    // 3. Fetch ONLY active alert types allowed by the card owner (never cached/shared across cards)
+    const { alertTypes, alertTypesError } = await fetchAllowedCardAlertTypes(
+      admin,
+      cardId,
+      cardPayload
+    );
+
     return jsonResponse(
       {
         ...cardPayload,
+        alertTypes,
+        alertTypesError,
         viewSession: {
           sessionId: row.session_id,
           issuedAt,

@@ -1,4 +1,5 @@
 import type {
+  CarAlertOption,
   CarAlertType,
   CarViewSessionInfo,
   CarVisitorPublicData,
@@ -8,6 +9,34 @@ import type {
   VisitorDeviceMetadata,
 } from '../types/visitor';
 import {getOrCreateVisitorKey} from './visitorIdentity';
+
+const ALERT_TYPE_KEY_REGEX = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
+
+function parseAlertTypesPayload(data: {
+  alertTypes?: unknown;
+  alertTypesError?: unknown;
+}): {alertTypes: CarAlertOption[]; alertTypesError: boolean} {
+  if (data.alertTypesError === true || !Array.isArray(data.alertTypes)) {
+    return {alertTypes: [], alertTypesError: true};
+  }
+  const seen = new Set<string>();
+  const alertTypes: CarAlertOption[] = [];
+  for (const item of data.alertTypes) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) {
+      continue;
+    }
+    const rec = item as Record<string, unknown>;
+    const rawValue = typeof rec.value === 'string' ? rec.value.trim() : '';
+    const rawLabel = typeof rec.label === 'string' ? rec.label.trim() : '';
+    const rawHelper = typeof rec.helper === 'string' ? rec.helper.trim() : '';
+    if (!ALERT_TYPE_KEY_REGEX.test(rawValue) || !rawLabel || seen.has(rawValue)) {
+      continue;
+    }
+    seen.add(rawValue);
+    alertTypes.push({value: rawValue, label: rawLabel, helper: rawHelper});
+  }
+  return {alertTypes, alertTypesError: false};
+}
 
 function parseViewSession(raw: unknown): CarViewSessionInfo | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
@@ -148,6 +177,8 @@ export async function resolveCarViewSession(
       return {status: 'session_expired'};
     }
 
+    const {alertTypes, alertTypesError} = parseAlertTypesPayload(data);
+
     return {
       status: 'valid',
       service: 'car',
@@ -161,6 +192,8 @@ export async function resolveCarViewSession(
             : null,
       },
       viewSession,
+      alertTypes,
+      alertTypesError,
     };
   } catch (err) {
     if (err instanceof DOMException && err.name === 'AbortError') {
@@ -217,6 +250,8 @@ export async function resolveCarVisitorPage(
       return {status: 'session_expired'};
     }
 
+    const {alertTypes, alertTypesError} = parseAlertTypesPayload(data);
+
     return {
       status: 'valid',
       service: 'car',
@@ -230,6 +265,8 @@ export async function resolveCarVisitorPage(
             : null,
       },
       viewSession,
+      alertTypes,
+      alertTypesError,
     };
   } catch (err) {
     if (err instanceof DOMException && err.name === 'AbortError') {
@@ -320,6 +357,18 @@ export async function submitCarVisitorAlert(params: {
     }
     if (data?.status === 'security_failed') {
       return {status: 'security_failed'};
+    }
+    if (data?.status === 'alert_type_inactive') {
+      return {status: 'alert_type_inactive'};
+    }
+    if (data?.status === 'alert_type_not_allowed') {
+      return {status: 'alert_type_not_allowed'};
+    }
+    if (data?.status === 'alert_types_unavailable') {
+      return {status: 'alert_types_unavailable'};
+    }
+    if (data?.status === 'invalid_details') {
+      return {status: 'invalid_details'};
     }
     if (response.status === 403 || data?.status === 'blocked_visitor') {
       return {status: 'blocked_visitor'};

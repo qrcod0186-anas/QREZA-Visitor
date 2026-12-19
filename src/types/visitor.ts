@@ -1,11 +1,6 @@
 export type ServiceCode = 'car';
 
-export type CarAlertType =
-  | 'blocking_road'
-  | 'lights_on'
-  | 'doors_open'
-  | 'vehicle_damaged'
-  | 'other';
+export type CarAlertType = string;
 
 export type VisitorPageStatus =
   | 'loading'
@@ -26,6 +21,10 @@ export type AlertSubmissionStatus =
   | 'session_expired'
   | 'security_failed'
   | 'blocked_visitor'
+  | 'alert_type_inactive'
+  | 'alert_type_not_allowed'
+  | 'alert_types_unavailable'
+  | 'invalid_details'
   | 'submit_error';
 
 export type SubmitCarAlertOutcomeStatus = Exclude<
@@ -75,6 +74,12 @@ export type CreateCarSessionResult =
         | 'server_unavailable';
     };
 
+export interface CarAlertOption {
+  value: CarAlertType;
+  label: string;
+  helper: string;
+}
+
 export interface CarVisitorPublicData {
   status: Exclude<VisitorPageStatus, 'loading'>;
   service?: ServiceCode;
@@ -82,12 +87,8 @@ export interface CarVisitorPublicData {
   vehicle?: CarVehiclePublicSummary | null;
   contact?: CarContactPublicInfo;
   viewSession?: CarViewSessionInfo;
-}
-
-export interface CarAlertOption {
-  value: CarAlertType;
-  label: string;
-  helper: string;
+  alertTypes?: CarAlertOption[];
+  alertTypesError?: boolean;
 }
 
 export type VisitorRouteMatch =

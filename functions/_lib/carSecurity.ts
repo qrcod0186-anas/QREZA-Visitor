@@ -25,13 +25,7 @@ export const SESSION_TOKEN_REGEX = /^[A-Za-z0-9_-]{32,128}$/;
 export const VISITOR_KEY_REGEX = /^[A-Za-z0-9_-]{32,128}$/;
 export const MAX_API_BODY_BYTES = 16 * 1024;
 
-export const ALLOWED_ALERT_TYPES = new Set([
-  'blocking_road',
-  'lights_on',
-  'doors_open',
-  'vehicle_damaged',
-  'other',
-]);
+export const ALERT_TYPE_KEY_REGEX = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
 
 export function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -227,6 +221,21 @@ export function sanitizePublicCarPayload(raw: Record<string, unknown>) {
   const safePhone =
     rawPhone && /^\+[1-9]\d{6,14}$/.test(rawPhone) ? rawPhone : null;
 
+  let alertTypesField:
+    | {alertTypes: Array<{value: string; label: string; helper: string}>; alertTypesError: boolean}
+    | Record<string, never> = {};
+
+  if (raw.alertTypesError === true || raw.alertTypes === null) {
+    alertTypesField = {alertTypes: [], alertTypesError: true};
+  } else if (Array.isArray(raw.alertTypes)) {
+    alertTypesField = {
+      alertTypes: sanitizeCarAlertOptions(raw.alertTypes),
+      alertTypesError: false,
+    };
+  } else if (raw.alertTypes !== undefined) {
+    alertTypesField = {alertTypes: [], alertTypesError: true};
+  }
+
   return {
     status: 'valid',
     service: 'car',
@@ -236,7 +245,56 @@ export function sanitizePublicCarPayload(raw: Record<string, unknown>) {
       phoneAllowed: Boolean(phoneAllowed && safePhone),
       phoneE164: safePhone,
     },
+    ...alertTypesField,
   };
+}
+
+export function sanitizeCarAlertOptions(
+  raw: unknown
+): Array<{value: string; label: string; helper: string}> {
+  if (!Array.isArray(raw)) {
+    return [];
+  }
+  const seen = new Set<string>();
+  const out: Array<{value: string; label: string; helper: string}> = [];
+
+  for (const item of raw) {
+    if (!isPlainObject(item)) {
+      continue;
+    }
+    const rawKey =
+      typeof item.value === 'string'
+        ? item.value
+        : typeof item.alert_type_key === 'string'
+          ? item.alert_type_key
+          : '';
+    const value = rawKey.trim();
+    if (!ALERT_TYPE_KEY_REGEX.test(value) || seen.has(value)) {
+      continue;
+    }
+    const rawLabel =
+      typeof item.label === 'string'
+        ? item.label
+        : typeof item.title_ar === 'string'
+          ? item.title_ar
+          : '';
+    const label = rawLabel.replace(/[\u0000-\u001F\u007F]/g, '').trim().slice(0, 120);
+    if (!label) {
+      continue;
+    }
+    const rawHelper =
+      typeof item.helper === 'string'
+        ? item.helper
+        : typeof item.helper_ar === 'string'
+          ? item.helper_ar
+          : '';
+    const helper = rawHelper.replace(/[\u0000-\u001F\u007F]/g, '').trim().slice(0, 240);
+
+    seen.add(value);
+    out.push({value, label, helper});
+  }
+
+  return out;
 }
 
 const VALID_DEVICE_TYPES = new Set(['mobile', 'tablet', 'desktop', 'unknown']);

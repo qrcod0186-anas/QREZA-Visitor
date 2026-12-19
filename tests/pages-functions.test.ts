@@ -3557,4 +3557,439 @@ test('LOCAL SIMULATION: blocked visitor can submit unblock request with revoked/
   assert.equal(badHashEdge.rpcCalls.length, 0);
 });
 
+test('LOCAL SIMULATION: dynamic car alert types catalog & card preferences end-to-end across view, alert, and client helpers', async () => {
+  const {readFileSync} = await import('node:fs');
+  const {createHmac} = await import('node:crypto');
+
+  // Static checks: no hardcoded alert lists in UI or Cloudflare proxy
+  const pageSrc = readFileSync('src/services/car/CarVisitorPage.tsx', 'utf8');
+  const optionsSrc = readFileSync('src/services/car/carAlertOptions.ts', 'utf8');
+  const securitySrc = readFileSync('functions/_lib/carSecurity.ts', 'utf8');
+  assert.equal(pageSrc.includes('DESIGN_ALERT_CARDS'), false);
+  assert.equal(optionsSrc.includes('CAR_ALERT_OPTIONS'), false);
+  assert.equal(securitySrc.includes('ALLOWED_ALERT_TYPES'), false);
+  assert.equal(pageSrc.includes('SUPABASE_SERVICE_ROLE_KEY'), false);
+
+  const hmacSecret = 'local-test-hmac-secret-0123456789';
+  const visitorKey = 'VisitorKey_DynAlerts_1234567890abcdef1234';
+  const visitorHash = createHmac('sha256', hmacSecret).update(visitorKey).digest('hex');
+  const cardHash = (await hashQrCardTokenHex(VALID_TOKEN))!;
+  const sessionToken = 'SessionTok_DynAlerts_1234567890abcdef1234';
+  const sessionHash = await sha256Hex(sessionToken);
+
+  type CatalogRow = {
+    alert_type_key: string;
+    title_ar: string;
+    helper_ar: string;
+    is_active: boolean;
+    sort_order: number;
+  };
+  type PrefRow = {
+    card_id: string;
+    alert_type_key: string;
+    is_enabled: boolean;
+  };
+
+  const baseCatalog: CatalogRow[] = [
+    {
+      alert_type_key: 'blocking_road',
+      title_ar: 'السيارة تعيق الطريق',
+      helper_ar: 'إبلاغ المالك بأن السيارة تعرقل المرور',
+      is_active: true,
+      sort_order: 1,
+    },
+    {
+      alert_type_key: 'lights_on',
+      title_ar: 'أنوار السيارة تعمل',
+      helper_ar: 'تنبيه لترك المصابيح مضاءة',
+      is_active: true,
+      sort_order: 2,
+    },
+    {
+      alert_type_key: 'doors_open',
+      title_ar: 'أبواب السيارة مفتوحة',
+      helper_ar: 'تنبيه بترك باب غير مغلق',
+      is_active: true,
+      sort_order: 3,
+    },
+    {
+      alert_type_key: 'vehicle_damaged',
+      title_ar: 'السيارة تعرضت للضرر',
+      helper_ar: 'إخطار بوجود ضرر بالمركبة',
+      is_active: true,
+      sort_order: 4,
+    },
+    {
+      alert_type_key: 'other',
+      title_ar: 'تنبيه آخر',
+      helper_ar: 'إرسال ملاحظة مخصصة للمالك',
+      is_active: true,
+      sort_order: 5,
+    },
+  ];
+
+  const runSessionView = async (opts: {
+    catalog: CatalogRow[];
+    prefs: PrefRow[];
+    sessionValid?: boolean;
+    catalogError?: boolean;
+  }) => {
+    const queriedTables: string[] = [];
+    const mockDb = {
+      from(table: string) {
+        queriedTables.push(table);
+        const filters: Record<string, unknown> = {};
+        let orderCol: string | null = null;
+        const resolveRows = () => {
+          if (opts.catalogError && (table === 'car_alert_types' || table === 'car_card_alert_type_preferences')) {
+            return {data: null, error: {message: 'db_error'}};
+          }
+          if (table === 'car_alert_types') {
+            const rows = opts.catalog.filter((r) =>
+              filters.is_active === undefined ? true : r.is_active === filters.is_active
+            );
+            if (orderCol === 'sort_order') {
+              rows.sort((a, b) => a.sort_order - b.sort_order);
+            }
+            return {data: rows, error: null};
+          }
+          if (table === 'car_card_alert_type_preferences') {
+            const rows = opts.prefs.filter(
+              (r) =>
+                (filters.card_id === undefined || r.card_id === filters.card_id) &&
+                (filters.is_enabled === undefined || r.is_enabled === filters.is_enabled)
+            );
+            return {data: rows, error: null};
+          }
+          return {data: [], error: null};
+        };
+        const builder = {
+          select() {
+            return builder;
+          },
+          eq(col: string, val: unknown) {
+            filters[col] = val;
+            return builder;
+          },
+          limit() {
+            return builder;
+          },
+          order(col: string) {
+            orderCol = col;
+            return Promise.resolve(resolveRows());
+          },
+          then(resolve: (val: unknown) => unknown, reject?: (err: unknown) => unknown) {
+            return Promise.resolve(resolveRows()).then(resolve, reject);
+          },
+          async maybeSingle() {
+            if (table === 'car_visitor_devices') {
+              if (filters.visitor_key_hash === visitorHash || filters.id === 'dev-1') {
+                return {data: {id: 'dev-1', status: 'active'}, error: null};
+              }
+              return {data: null, error: null};
+            }
+            if (table === 'car_global_blocked_visitors') {
+              return {data: null, error: null};
+            }
+            return {data: null, error: null};
+          },
+        };
+        return builder;
+      },
+      async rpc(name: string) {
+        if (name === 'verify_car_view_session') {
+          if (opts.sessionValid === false) {
+            return {data: {is_valid: false, reason: 'expired'}, error: null};
+          }
+          return {
+            data: {
+              is_valid: true,
+              reason: 'valid',
+              session_id: 'sess-dyn-1',
+              card_id: 'card-dyn-1',
+              card_token_hash: cardHash,
+              issued_at: '2026-12-19T10:00:00.000Z',
+              expires_at: '2026-12-19T10:02:00.000Z',
+              server_now: '2026-12-19T10:00:10.000Z',
+              visitor_device_id: 'dev-1',
+            },
+            error: null,
+          };
+        }
+        if (name === 'check_car_visitor_block') {
+          return {data: {is_blocked: false}, error: null};
+        }
+        if (name === 'invalidate_car_view_session') {
+          return {data: true, error: null};
+        }
+        throw new Error(`Unexpected RPC: ${name}`);
+      },
+    };
+
+    const edgeHandler = await loadEdgeFunctionHandler(
+      'supabase/functions/get-car-view-session/index.ts',
+      {
+        env: {
+          SUPABASE_URL: 'https://example.supabase.co',
+          SUPABASE_SERVICE_ROLE_KEY: 'service-key',
+          SUPABASE_ANON_KEY: 'anon-key',
+          VISITOR_HMAC_SECRET: hmacSecret,
+        },
+        createClient: () => mockDb,
+        fetch: (async () =>
+          new Response(
+            JSON.stringify({
+              status: 'valid',
+              ownerDisplayName: 'أنس',
+              vehicle: {label: 'كامري', color: 'أبيض', plateHint: '1234'},
+              contact: {phoneAllowed: false, phoneE164: null},
+            }),
+            {status: 200}
+          )) as typeof fetch,
+      }
+    );
+
+    const originalFetch = globalThis.fetch;
+    try {
+      globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        if (url.includes('/functions/v1/get-car-view-session')) {
+          return edgeHandler(new Request(url, init));
+        }
+        return sessionViewPost({
+          request: new Request(`https://qreza.pages.dev${url}`, {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json', Origin: 'https://qreza.pages.dev'},
+            body: init?.body,
+          }),
+          env: {
+            SUPABASE_URL: 'https://example.supabase.co',
+            SUPABASE_ANON_KEY: 'anon-key',
+            SUPABASE_CAR_SESSIONS_ENABLED: 'true',
+            ALLOWED_ORIGINS: 'https://qreza.pages.dev',
+          },
+        });
+      }) as typeof fetch;
+
+      resetIsolateSessionCacheForTests();
+      const result = await resolveCarViewSession(sessionToken, undefined, visitorKey);
+      return {result, queriedTables};
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  };
+
+  // Scenario 1: Card allowing all 5 active types -> only those 5 appear with { value, label, helper }
+  const all5 = await runSessionView({
+    catalog: baseCatalog,
+    prefs: baseCatalog.map((t) => ({card_id: 'card-dyn-1', alert_type_key: t.alert_type_key, is_enabled: true})),
+  });
+  assert.equal(all5.result.status, 'valid');
+  assert.equal(all5.result.alertTypesError, false);
+  assert.equal(all5.result.alertTypes?.length, 5);
+  assert.deepEqual(all5.result.alertTypes?.[0], {
+    value: 'blocking_road',
+    label: 'السيارة تعيق الطريق',
+    helper: 'إبلاغ المالك بأن السيارة تعرقل المرور',
+  });
+
+  // Scenario 2: Card disallows 'lights_on' -> hidden from visitor
+  const disallowedLights = await runSessionView({
+    catalog: baseCatalog,
+    prefs: baseCatalog.map((t) => ({
+      card_id: 'card-dyn-1',
+      alert_type_key: t.alert_type_key,
+      is_enabled: t.alert_type_key !== 'lights_on',
+    })),
+  });
+  assert.equal(disallowedLights.result.alertTypes?.some((o) => o.value === 'lights_on'), false);
+  assert.equal(disallowedLights.result.alertTypes?.length, 4);
+
+  // Scenario 3: Inactive type in catalog ('doors_open') -> hidden even if enabled in card prefs
+  const inactiveDoors = await runSessionView({
+    catalog: baseCatalog.map((t) =>
+      t.alert_type_key === 'doors_open' ? {...t, is_active: false} : t
+    ),
+    prefs: baseCatalog.map((t) => ({card_id: 'card-dyn-1', alert_type_key: t.alert_type_key, is_enabled: true})),
+  });
+  assert.equal(inactiveDoors.result.alertTypes?.some((o) => o.value === 'doors_open'), false);
+  assert.equal(inactiveDoors.result.alertTypes?.length, 4);
+
+  // Scenario 4: Newly added admin type ('flat_tire') -> appears automatically with zero code change
+  const withNewType = await runSessionView({
+    catalog: [
+      ...baseCatalog,
+      {
+        alert_type_key: 'flat_tire',
+        title_ar: 'إطار مثقوب',
+        helper_ar: 'إبلاغ المالك بانخفاض هواء أحد الإطارات',
+        is_active: true,
+        sort_order: 6,
+      },
+    ],
+    prefs: [
+      ...baseCatalog.map((t) => ({card_id: 'card-dyn-1', alert_type_key: t.alert_type_key, is_enabled: true})),
+      {card_id: 'card-dyn-1', alert_type_key: 'flat_tire', is_enabled: true},
+    ],
+  });
+  assert.equal(withNewType.result.alertTypes?.length, 6);
+  assert.deepEqual(withNewType.result.alertTypes?.[5], {
+    value: 'flat_tire',
+    label: 'إطار مثقوب',
+    helper: 'إبلاغ المالك بانخفاض هواء أحد الإطارات',
+  });
+
+  // Catalog fetch failure -> explicit alertTypesError: true, empty list (NO hardcoded fallback!)
+  const catalogFail = await runSessionView({
+    catalog: baseCatalog,
+    prefs: [],
+    catalogError: true,
+  });
+  assert.equal(catalogFail.result.status, 'valid');
+  assert.equal(catalogFail.result.alertTypesError, true);
+  assert.deepEqual(catalogFail.result.alertTypes, []);
+
+  // Scenario 8a: Expired session -> 410 session_expired, alert catalog tables NEVER queried
+  const expiredView = await runSessionView({
+    catalog: baseCatalog,
+    prefs: baseCatalog.map((t) => ({card_id: 'card-dyn-1', alert_type_key: t.alert_type_key, is_enabled: true})),
+    sessionValid: false,
+  });
+  assert.equal(expiredView.result.status, 'session_expired');
+  assert.equal(expiredView.queriedTables.includes('car_alert_types'), false);
+  assert.equal(expiredView.queriedTables.includes('car_card_alert_type_preferences'), false);
+
+  // Scenarios 5, 6, 7, 8b: Sending dynamic, disallowed, inactive, other, and expired alerts via /api/public/car/alert
+  const originalFetch = globalThis.fetch;
+  const capturedAlertPayloads: Array<Record<string, unknown>> = [];
+  let mockUpstreamStatus = 201;
+  let mockUpstreamBody: Record<string, unknown> = {success: true, alert_id: 'alert-uuid-1'};
+
+  try {
+    resetIsolateSessionCacheForTests();
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.startsWith('/api/public/car/alert')) {
+        return alertPost({
+          request: new Request(`https://qreza.pages.dev${url}`, {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json', Origin: 'https://qreza.pages.dev'},
+            body: init?.body,
+          }),
+          env: {
+            SUPABASE_URL: 'https://example.supabase.co',
+            SUPABASE_ANON_KEY: 'anon-key',
+            SUPABASE_CAR_SESSIONS_ENABLED: 'true',
+            ALLOWED_ORIGINS: 'https://qreza.pages.dev',
+          },
+        });
+      }
+      capturedAlertPayloads.push(JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>);
+      return new Response(JSON.stringify(mockUpstreamBody), {status: mockUpstreamStatus});
+    }) as typeof fetch;
+
+    // Scenario 6: Allowed newly added dynamic type 'flat_tire' passes through verbatim with custom_details: null
+    const dynamicOk = await submitCarVisitorAlert({
+      sessionToken,
+      visitorKey,
+      alertType: 'flat_tire',
+      details: 'should be ignored for non-other',
+      turnstileToken: 'cf-ok',
+    });
+    assert.deepEqual(dynamicOk, {status: 'alert_success'});
+    assert.equal(capturedAlertPayloads[0]?.alert_type, 'flat_tire');
+    assert.equal(capturedAlertPayloads[0]?.custom_details, null);
+    assert.equal(capturedAlertPayloads[0]?.turnstile_token, 'cf-ok');
+    assert.equal(capturedAlertPayloads[0]?.session_token_hash, sessionHash);
+
+    // Scenario 5a: Disallowed alert type rejected with 403 -> mapped to alert_type_not_allowed (NOT blocked_visitor!)
+    mockUpstreamStatus = 403;
+    mockUpstreamBody = {error: 'alert_type_not_allowed'};
+    const disallowedRes = await submitCarVisitorAlert({
+      sessionToken,
+      visitorKey,
+      alertType: 'lights_on',
+      details: '',
+      turnstileToken: 'cf-ok',
+    });
+    assert.deepEqual(disallowedRes, {status: 'alert_type_not_allowed'});
+
+    // Scenario 5b: Inactive alert type rejected with 403 -> mapped to alert_type_inactive (NOT blocked_visitor!)
+    mockUpstreamStatus = 403;
+    mockUpstreamBody = {error: 'alert_type_inactive'};
+    const inactiveRes = await submitCarVisitorAlert({
+      sessionToken,
+      visitorKey,
+      alertType: 'doors_open',
+      details: '',
+      turnstileToken: 'cf-ok',
+    });
+    assert.deepEqual(inactiveRes, {status: 'alert_type_inactive'});
+
+    // Catalog lookup failure during submit -> alert_types_unavailable
+    mockUpstreamStatus = 503;
+    mockUpstreamBody = {error: 'alert_types_lookup_failed'};
+    const lookupFailRes = await submitCarVisitorAlert({
+      sessionToken,
+      visitorKey,
+      alertType: 'flat_tire',
+      details: '',
+      turnstileToken: 'cf-ok',
+    });
+    assert.deepEqual(lookupFailRes, {status: 'alert_types_unavailable'});
+
+    // Scenario 7: 'other' keeps custom message forwarding and rejects empty details
+    const otherEmpty = await alertPost({
+      request: new Request('https://qreza.pages.dev/api/public/car/alert', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json', Origin: 'https://qreza.pages.dev'},
+        body: JSON.stringify({
+          sessionToken,
+          visitorKey,
+          alertType: 'other',
+          details: '   ',
+          turnstileToken: 'cf-ok',
+        }),
+      }),
+      env: {
+        SUPABASE_URL: 'https://example.supabase.co',
+        SUPABASE_ANON_KEY: 'anon-key',
+        SUPABASE_CAR_SESSIONS_ENABLED: 'true',
+        ALLOWED_ORIGINS: 'https://qreza.pages.dev',
+      },
+    });
+    assert.equal(otherEmpty.status, 400);
+    assert.deepEqual(await otherEmpty.json(), {status: 'invalid_details'});
+
+    capturedAlertPayloads.length = 0;
+    mockUpstreamStatus = 201;
+    mockUpstreamBody = {success: true, alert_id: 'alert-uuid-other'};
+    const otherOk = await submitCarVisitorAlert({
+      sessionToken,
+      visitorKey,
+      alertType: 'other',
+      details: 'النافذة الخلفية مفتوحة قليلًا',
+      turnstileToken: 'cf-ok',
+    });
+    assert.deepEqual(otherOk, {status: 'alert_success'});
+    assert.equal(capturedAlertPayloads[0]?.alert_type, 'other');
+    assert.equal(capturedAlertPayloads[0]?.custom_details, 'النافذة الخلفية مفتوحة قليلًا');
+
+    // Scenario 8b: Expired session rejected with 410 session_expired
+    mockUpstreamStatus = 410;
+    mockUpstreamBody = {error: 'session_expired'};
+    const expiredSubmit = await submitCarVisitorAlert({
+      sessionToken,
+      visitorKey,
+      alertType: 'flat_tire',
+      details: '',
+      turnstileToken: 'cf-ok',
+    });
+    assert.deepEqual(expiredSubmit, {status: 'session_expired'});
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+
 

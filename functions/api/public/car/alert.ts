@@ -4,7 +4,7 @@ import {
   logCarDiagnostic,
 } from '../../../_lib/carDiagnostics';
 import {
-  ALLOWED_ALERT_TYPES,
+  ALERT_TYPE_KEY_REGEX,
   buildSecurityHeaders,
   type CfPagesContext,
   hashQrCardTokenHex,
@@ -66,6 +66,68 @@ function isSecurityFailurePayload(body: unknown): boolean {
     error === 'security_failed' ||
     error === 'turnstile_failed'
   );
+}
+
+function extractUpstreamCode(body: unknown): string {
+  if (!isPlainObject(body)) {
+    return '';
+  }
+  const candidates = [body.status, body.code, body.error];
+  for (const candidate of candidates) {
+    if (typeof candidate === 'string' && candidate.trim()) {
+      return candidate.trim().toLowerCase();
+    }
+  }
+  return '';
+}
+
+function mapAlertTypeErrorStatus(
+  body: unknown
+):
+  | 'alert_type_inactive'
+  | 'alert_type_not_allowed'
+  | 'alert_types_unavailable'
+  | 'invalid_details'
+  | null {
+  const code = extractUpstreamCode(body);
+  if (!code) {
+    return null;
+  }
+  if (
+    code === 'alert_type_inactive' ||
+    code === 'inactive_alert_type' ||
+    code === 'alert_type_not_active' ||
+    code === 'disabled_alert_type' ||
+    code === 'alert_type_disabled_globally'
+  ) {
+    return 'alert_type_inactive';
+  }
+  if (
+    code === 'alert_type_not_allowed' ||
+    code === 'alert_type_forbidden' ||
+    code === 'alert_type_disabled' ||
+    code === 'alert_type_not_enabled' ||
+    code === 'alert_type_not_allowed_for_card' ||
+    code === 'card_alert_type_disabled' ||
+    code === 'alert_type_unavailable' ||
+    code === 'invalid_alert_type' ||
+    code === 'unknown_alert_type' ||
+    code === 'alert_type_not_found'
+  ) {
+    return 'alert_type_not_allowed';
+  }
+  if (
+    code === 'alert_types_lookup_failed' ||
+    code === 'alert_type_lookup_failed' ||
+    code === 'alert_types_unavailable' ||
+    code === 'alert_type_preference_lookup_failed'
+  ) {
+    return 'alert_types_unavailable';
+  }
+  if (code === 'other_details_required' || code === 'invalid_details') {
+    return 'invalid_details';
+  }
+  return null;
 }
 
 function isConfirmedSuccessPayload(body: unknown): boolean {
@@ -243,7 +305,7 @@ export async function onRequestPost(context: CfPagesContext): Promise<Response> 
     return jsonResponse({status: 'session_expired'}, 410, headers, traceId);
   }
 
-  if (!VISITOR_KEY_REGEX.test(visitorKey) || !ALLOWED_ALERT_TYPES.has(alertType)) {
+  if (!VISITOR_KEY_REGEX.test(visitorKey) || !ALERT_TYPE_KEY_REGEX.test(alertType)) {
     logCarDiagnostic({
       traceId,
       endpoint,
@@ -380,9 +442,10 @@ export async function onRequestPost(context: CfPagesContext): Promise<Response> 
     }
 
     if (upstream.status === 403) {
+      const alertTypeError = mapAlertTypeErrorStatus(upstreamBody);
       const status = isSecurityFailurePayload(upstreamBody)
         ? 'security_failed'
-        : 'blocked_visitor';
+        : alertTypeError ?? 'blocked_visitor';
       logCarDiagnostic({
         traceId,
         endpoint,
@@ -398,6 +461,10 @@ export async function onRequestPost(context: CfPagesContext): Promise<Response> 
     if (upstream.status === 400) {
       if (isSecurityFailurePayload(upstreamBody)) {
         return jsonResponse({status: 'security_failed'}, 400, headers, traceId);
+      }
+      const alertTypeError = mapAlertTypeErrorStatus(upstreamBody);
+      if (alertTypeError) {
+        return jsonResponse({status: alertTypeError}, 400, headers, traceId);
       }
       return jsonResponse({status: 'invalid_request'}, 400, headers, traceId);
     }
@@ -419,10 +486,15 @@ export async function onRequestPost(context: CfPagesContext): Promise<Response> 
         });
         return jsonResponse({status: 'server_unavailable'}, 503, headers, traceId);
       }
+      const alertTypeError = mapAlertTypeErrorStatus(upstreamBody);
+      if (alertTypeError) {
+        return jsonResponse({status: alertTypeError}, 404, headers, traceId);
+      }
       return jsonResponse({status: 'invalid_or_not_found'}, 404, headers, traceId);
     }
 
     if (!upstream.ok || !isConfirmedSuccessPayload(upstreamBody)) {
+      const alertTypeError = mapAlertTypeErrorStatus(upstreamBody);
       logCarDiagnostic({
         traceId,
         endpoint,
@@ -433,6 +505,9 @@ export async function onRequestPost(context: CfPagesContext): Promise<Response> 
           ? classifyUpstreamHttpError(upstream.status)
           : 'malformed_upstream_payload',
       });
+      if (alertTypeError === 'alert_types_unavailable') {
+        return jsonResponse({status: 'alert_types_unavailable'}, 503, headers, traceId);
+      }
       return jsonResponse({status: 'server_unavailable'}, 503, headers, traceId);
     }
 
