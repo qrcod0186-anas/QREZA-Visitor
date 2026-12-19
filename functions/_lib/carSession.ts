@@ -24,6 +24,7 @@ export interface SealedTempSessionRecord {
   sth: string;
   th: string;
   ct: string;
+  vkh?: string;
   iat: number;
   exp: number;
   rev?: boolean;
@@ -286,11 +287,17 @@ export async function unsealTempSessionRecord(
       return null;
     }
 
+    const vkh =
+      typeof rec.vkh === 'string' && /^[a-f0-9]{64}$/.test(rec.vkh)
+        ? rec.vkh
+        : undefined;
+
     return {
       sid: rec.sid,
       sth: rec.sth,
       th: rec.th,
       ct: rec.ct,
+      ...(vkh ? {vkh} : {}),
       iat: rec.iat,
       exp: rec.exp,
       rev: rec.rev === true ? true : undefined,

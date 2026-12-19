@@ -11,6 +11,7 @@ import {
   parseBoundedJsonBody,
   sanitizePublicCarPayload,
   sha256Hex,
+  VISITOR_KEY_REGEX,
 } from '../../../../_lib/carSecurity';
 import {
   CAR_VIEW_SESSION_TTL_MS,
@@ -112,6 +113,21 @@ export async function onRequestPost(context: CfPagesContext): Promise<Response> 
     return jsonResponse({status: 'invalid_or_not_found'}, 404, headers, traceId);
   }
 
+  const visitorKey =
+    typeof parsed.data.visitorKey === 'string' ? parsed.data.visitorKey.trim() : '';
+  if (!VISITOR_KEY_REGEX.test(visitorKey)) {
+    logCarDiagnostic({
+      traceId,
+      endpoint,
+      stage: 'validate_visitor_key',
+      service: 'cloudflare_pages',
+      httpStatus: 400,
+      errorType: 'invalid_visitor_key',
+    });
+    return jsonResponse({status: 'invalid_request'}, 400, headers, traceId);
+  }
+  const visitorKeyDigest = await sha256Hex(visitorKey);
+
   const sessionToken = generateOpaqueSessionToken();
   const sessionTokenHash = await sha256Hex(sessionToken);
   const fallbackSessionId = generateSessionUuid();
@@ -145,6 +161,7 @@ export async function onRequestPost(context: CfPagesContext): Promise<Response> 
         body: JSON.stringify({
           token_hash: cardTokenHash,
           session_token_hash: sessionTokenHash,
+          visitor_key: visitorKey,
           ttl_seconds: CAR_VIEW_SESSION_TTL_SECONDS,
         }),
       });
@@ -180,21 +197,18 @@ export async function onRequestPost(context: CfPagesContext): Promise<Response> 
       }
 
       if (upstream.status === 403) {
-        const status =
-          isPlainObject(upstreamBody) && upstreamBody.status === 'visitor_blocked'
-            ? 'visitor_blocked'
-            : 'inactive_or_suspended';
+        const isBlocked =
+          isPlainObject(upstreamBody) &&
+          (upstreamBody.status === 'visitor_blocked' ||
+            upstreamBody.error === 'visitor_blocked');
+        const status = isBlocked ? 'visitor_blocked' : 'inactive_or_suspended';
         logCarDiagnostic({
           traceId,
           endpoint,
           stage: 'central_create_session',
           service: 'supabase_create_car_view_session',
           httpStatus: 403,
-          errorType:
-            status === 'inactive_or_suspended' ||
-            (isPlainObject(upstreamBody) && upstreamBody.status === 'visitor_blocked')
-              ? 'upstream_card_rejected'
-              : 'upstream_auth_error',
+          errorType: isBlocked ? 'visitor_blocked' : 'upstream_card_rejected',
         });
         return jsonResponse({status}, 403, headers, traceId);
       }
@@ -305,7 +319,7 @@ export async function onRequestPost(context: CfPagesContext): Promise<Response> 
     const upstream = await fetch(resolveFunctionUrl, {
       method: 'POST',
       headers: upstreamHeaders,
-      body: JSON.stringify({token_hash: cardTokenHash}),
+      body: JSON.stringify({token_hash: cardTokenHash, visitor_key: visitorKey}),
     });
 
     if (upstream.status === 404) {
@@ -339,17 +353,18 @@ export async function onRequestPost(context: CfPagesContext): Promise<Response> 
 
     if (upstream.status === 403) {
       const upstreamBody = await upstream.json().catch(() => null);
-      const status =
-        isPlainObject(upstreamBody) && upstreamBody.status === 'visitor_blocked'
-          ? 'visitor_blocked'
-          : 'inactive_or_suspended';
+      const isBlocked =
+        isPlainObject(upstreamBody) &&
+        (upstreamBody.status === 'visitor_blocked' ||
+          upstreamBody.error === 'visitor_blocked');
+      const status = isBlocked ? 'visitor_blocked' : 'inactive_or_suspended';
       logCarDiagnostic({
         traceId,
         endpoint,
         stage: 'transitional_get_car_page',
         service: 'supabase_get_car_visitor_page',
         httpStatus: 403,
-        errorType: 'upstream_card_rejected',
+        errorType: isBlocked ? 'visitor_blocked' : 'upstream_card_rejected',
       });
       return jsonResponse({status}, 403, headers, traceId);
     }
@@ -409,6 +424,7 @@ export async function onRequestPost(context: CfPagesContext): Promise<Response> 
         sth: sessionTokenHash,
         th: cardTokenHash,
         ct: rawToken,
+        vkh: visitorKeyDigest,
         iat: nowMs,
         exp: expiresAt,
       }

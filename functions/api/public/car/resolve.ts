@@ -10,8 +10,10 @@ import {
   isPlainObject,
   parseBoundedJsonBody,
   sanitizePublicCarPayload,
+  VISITOR_KEY_REGEX,
 } from '../../../_lib/carSecurity';
 import {
+  buildRevokedViewSessionCookie,
   checkExistingCarViewCookie,
   issueOrResumeCarViewSession,
 } from '../../../_lib/carSession';
@@ -105,6 +107,20 @@ export async function onRequestPost(context: CfPagesContext): Promise<Response> 
     return jsonResponse({status: 'invalid_or_not_found'}, 404, headers, traceId);
   }
 
+  const visitorKey =
+    typeof parsed.data.visitorKey === 'string' ? parsed.data.visitorKey.trim() : '';
+  if (!VISITOR_KEY_REGEX.test(visitorKey)) {
+    logCarDiagnostic({
+      traceId,
+      endpoint,
+      stage: 'validate_visitor_key',
+      service: 'cloudflare_pages',
+      httpStatus: 400,
+      errorType: 'invalid_visitor_key',
+    });
+    return jsonResponse({status: 'invalid_request'}, 400, headers, traceId);
+  }
+
   const preCheckNow = Date.now();
   const existingSessionState = await checkExistingCarViewCookie(
     context.request,
@@ -146,7 +162,7 @@ export async function onRequestPost(context: CfPagesContext): Promise<Response> 
     const upstream = await fetch(resolveFunctionUrl, {
       method: 'POST',
       headers: upstreamHeaders,
-      body: JSON.stringify({token_hash: tokenHash}),
+      body: JSON.stringify({token_hash: tokenHash, visitor_key: visitorKey}),
     });
 
     if (upstream.status === 404) {
@@ -172,10 +188,26 @@ export async function onRequestPost(context: CfPagesContext): Promise<Response> 
 
     if (upstream.status === 403) {
       const upstreamBody = await upstream.json().catch(() => null);
-      const status =
-        isPlainObject(upstreamBody) && upstreamBody.status === 'visitor_blocked'
-          ? 'visitor_blocked'
-          : 'inactive_or_suspended';
+      const isBlocked =
+        isPlainObject(upstreamBody) &&
+        (upstreamBody.status === 'visitor_blocked' ||
+          upstreamBody.error === 'visitor_blocked');
+      const status = isBlocked ? 'visitor_blocked' : 'inactive_or_suspended';
+      if (isBlocked) {
+        const revokedCookie = await buildRevokedViewSessionCookie(
+          context.request,
+          context.env,
+          tokenHash,
+          undefined,
+          preCheckNow
+        );
+        return jsonResponse(
+          {status},
+          403,
+          {...headers, 'Set-Cookie': revokedCookie},
+          traceId
+        );
+      }
       return jsonResponse({status}, 403, headers, traceId);
     }
 
@@ -213,6 +245,21 @@ export async function onRequestPost(context: CfPagesContext): Promise<Response> 
               sanitized.status === 'visitor_blocked'
             ? 403
             : 503;
+      if (sanitized.status === 'visitor_blocked') {
+        const revokedCookie = await buildRevokedViewSessionCookie(
+          context.request,
+          context.env,
+          tokenHash,
+          undefined,
+          preCheckNow
+        );
+        return jsonResponse(
+          sanitized,
+          statusCode,
+          {...headers, 'Set-Cookie': revokedCookie},
+          traceId
+        );
+      }
       return jsonResponse(sanitized, statusCode, headers, traceId);
     }
 

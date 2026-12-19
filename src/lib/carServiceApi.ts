@@ -4,8 +4,10 @@ import type {
   CarVisitorPublicData,
   CreateCarSessionResult,
   SubmitCarAlertResult,
+  SubmitUnblockRequestResult,
   VisitorDeviceMetadata,
 } from '../types/visitor';
+import {getOrCreateVisitorKey} from './visitorIdentity';
 
 function parseViewSession(raw: unknown): CarViewSessionInfo | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
@@ -35,13 +37,15 @@ function parseViewSession(raw: unknown): CarViewSessionInfo | null {
 
 export async function createCarViewSession(
   token: string,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  visitorKey?: string
 ): Promise<CreateCarSessionResult> {
   try {
+    const resolvedVisitorKey = visitorKey ?? getOrCreateVisitorKey();
     const response = await fetch('/api/public/car/session/create', {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({token}),
+      body: JSON.stringify({token, visitorKey: resolvedVisitorKey}),
       credentials: 'same-origin',
       referrerPolicy: 'no-referrer',
       cache: 'no-store',
@@ -95,17 +99,19 @@ export async function createCarViewSession(
 
 export async function resolveCarViewSession(
   sessionToken: string,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  visitorKey?: string
 ): Promise<CarVisitorPublicData> {
   if (!sessionToken || sessionToken.trim().length < 32) {
     return {status: 'session_expired'};
   }
 
   try {
+    const resolvedVisitorKey = visitorKey ?? getOrCreateVisitorKey();
     const response = await fetch('/api/public/car/session/view', {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({sessionToken}),
+      body: JSON.stringify({sessionToken, visitorKey: resolvedVisitorKey}),
       credentials: 'same-origin',
       referrerPolicy: 'no-referrer',
       cache: 'no-store',
@@ -166,13 +172,15 @@ export async function resolveCarViewSession(
 
 export async function resolveCarVisitorPage(
   token: string,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  visitorKey?: string
 ): Promise<CarVisitorPublicData> {
   try {
+    const resolvedVisitorKey = visitorKey ?? getOrCreateVisitorKey();
     const response = await fetch('/api/public/car/resolve', {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({token}),
+      body: JSON.stringify({token, visitorKey: resolvedVisitorKey}),
       credentials: 'same-origin',
       referrerPolicy: 'no-referrer',
       cache: 'no-store',
@@ -351,5 +359,73 @@ export async function invalidateCarViewSession(
     });
   } catch {
     // Cleanup must remain safe even if network is offline
+  }
+}
+
+export async function submitCarVisitorUnblockRequest(params: {
+  sessionToken?: string;
+  token?: string;
+  visitorKey?: string;
+  reason: string;
+  turnstileToken: string;
+  signal?: AbortSignal;
+}): Promise<SubmitUnblockRequestResult> {
+  const trimmedReason = params.reason.trim();
+  if (trimmedReason.length < 10 || trimmedReason.length > 1000) {
+    return {status: 'invalid_request'};
+  }
+  if (!params.turnstileToken.trim()) {
+    return {status: 'security_failed'};
+  }
+
+  const hasSession = Boolean(params.sessionToken && params.sessionToken.trim());
+  const hasToken = Boolean(params.token && params.token.trim());
+  if (!hasSession && !hasToken) {
+    return {status: 'invalid_request'};
+  }
+
+  try {
+    const resolvedVisitorKey = params.visitorKey ?? getOrCreateVisitorKey();
+    const response = await fetch('/api/public/car/unblock-request', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({
+        visitorKey: resolvedVisitorKey,
+        reason: trimmedReason,
+        turnstileToken: params.turnstileToken.trim(),
+        ...(hasSession ? {sessionToken: params.sessionToken!.trim()} : {}),
+        ...(!hasSession && hasToken ? {token: params.token!.trim()} : {}),
+      }),
+      credentials: 'same-origin',
+      referrerPolicy: 'no-referrer',
+      cache: 'no-store',
+      signal: params.signal,
+    });
+
+    const data = (await response.json().catch(() => null)) as {status?: string} | null;
+    if (response.ok && data?.status === 'submitted') {
+      return {status: 'submitted'};
+    }
+    if (response.status === 409 || data?.status === 'already_open') {
+      return {status: 'already_open'};
+    }
+    if (response.status === 429 || data?.status === 'limit_reached') {
+      return {status: 'limit_reached'};
+    }
+    if (data?.status === 'not_blocked') {
+      return {status: 'not_blocked'};
+    }
+    if (data?.status === 'security_failed') {
+      return {status: 'security_failed'};
+    }
+    if (response.status === 400 || data?.status === 'invalid_request') {
+      return {status: 'invalid_request'};
+    }
+    return {status: 'server_unavailable'};
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      throw err;
+    }
+    return {status: 'server_unavailable'};
   }
 }

@@ -181,7 +181,15 @@ export function CarVisitorPage({sessionToken, onNavigateHome}: CarVisitorPagePro
       setSubmissionStatus('idle');
       setTurnstileToken(null);
 
-      resolveCarViewSession(activeSessionToken, signal)
+      let visitorKey: string | undefined;
+      try {
+        visitorKey = getOrCreateVisitorKey();
+      } catch {
+        setPageStatus('server_unavailable');
+        return;
+      }
+
+      resolveCarViewSession(activeSessionToken, signal, visitorKey)
         .then((result) => {
           if (signal.aborted || activeRequestIdRef.current !== requestId) {
             return;
@@ -326,6 +334,7 @@ export function CarVisitorPage({sessionToken, onNavigateHome}: CarVisitorPagePro
     return (
       <CarVisitorErrorState
         status={pageStatus}
+        sessionToken={sessionToken}
         onRetry={() => setReloadNonce((n) => n + 1)}
         onReturnHome={
           onNavigateHome
@@ -482,6 +491,24 @@ export function CarVisitorPage({sessionToken, onNavigateHome}: CarVisitorPagePro
 
       if (outcome.status === 'session_expired') {
         expireSession(false);
+        return;
+      }
+
+      if (outcome.status === 'blocked_visitor') {
+        sessionActiveRef.current = false;
+        activeRequestIdRef.current += 1;
+        monotonicDeadlineRef.current = null;
+        wallDeadlineRef.current = null;
+        setPublicData(null);
+        setRemainingSeconds(0);
+        setSelectedCardId(null);
+        setSelectedAlert(null);
+        setOtherDetails('');
+        setDetailsValidationError(null);
+        setTurnstileToken(null);
+        setSubmissionStatus('blocked_visitor');
+        setPageStatus('visitor_blocked');
+        void invalidateCarViewSession(sessionToken, undefined, true);
         return;
       }
 

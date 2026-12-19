@@ -11,8 +11,10 @@ import {
   sanitizePublicCarPayload,
   SESSION_TOKEN_REGEX,
   sha256Hex,
+  VISITOR_KEY_REGEX,
 } from '../../../../_lib/carSecurity';
 import {
+  buildRevokedTempSessionCookie,
   extractUpstreamSessionMetadata,
   getSupabaseSessionEndpointUrl,
   isCentralSupabaseSessionEnabled,
@@ -111,6 +113,21 @@ export async function onRequestPost(context: CfPagesContext): Promise<Response> 
     return jsonResponse({status: 'session_expired'}, 410, headers, traceId);
   }
 
+  const visitorKey =
+    typeof parsed.data.visitorKey === 'string' ? parsed.data.visitorKey.trim() : '';
+  if (!VISITOR_KEY_REGEX.test(visitorKey)) {
+    logCarDiagnostic({
+      traceId,
+      endpoint,
+      stage: 'validate_visitor_key',
+      service: 'cloudflare_pages',
+      httpStatus: 400,
+      errorType: 'invalid_visitor_key',
+    });
+    return jsonResponse({status: 'invalid_request'}, 400, headers, traceId);
+  }
+  const visitorKeyDigest = await sha256Hex(visitorKey);
+
   // Session token hash uses UTF-8 text SHA-256 (sha256Hex), NOT QR hex-byte decoding
   const sessionTokenHash = await sha256Hex(sessionToken);
   if (isSessionHashRevokedInIsolate(sessionTokenHash)) {
@@ -151,7 +168,10 @@ export async function onRequestPost(context: CfPagesContext): Promise<Response> 
       const upstream = await fetch(getSessionUrl, {
         method: 'POST',
         headers: upstreamHeaders,
-        body: JSON.stringify({session_token_hash: sessionTokenHash}),
+        body: JSON.stringify({
+          session_token_hash: sessionTokenHash,
+          visitor_key: visitorKey,
+        }),
       });
 
       const upstreamBody = await upstream.json().catch(() => null);
@@ -212,17 +232,21 @@ export async function onRequestPost(context: CfPagesContext): Promise<Response> 
       }
 
       if (upstream.status === 403) {
-        const status =
-          isPlainObject(upstreamBody) && upstreamBody.status === 'visitor_blocked'
-            ? 'visitor_blocked'
-            : 'inactive_or_suspended';
+        const isBlocked =
+          isPlainObject(upstreamBody) &&
+          (upstreamBody.status === 'visitor_blocked' ||
+            upstreamBody.error === 'visitor_blocked');
+        const status = isBlocked ? 'visitor_blocked' : 'inactive_or_suspended';
+        if (isBlocked) {
+          markSessionHashRevoked(sessionTokenHash);
+        }
         logCarDiagnostic({
           traceId,
           endpoint,
           stage: 'central_get_view_session',
           service: 'supabase_get_car_view_session',
           httpStatus: 403,
-          errorType: 'upstream_card_rejected',
+          errorType: isBlocked ? 'visitor_blocked' : 'upstream_card_rejected',
         });
         return jsonResponse({status}, 403, headers, traceId);
       }
@@ -250,13 +274,21 @@ export async function onRequestPost(context: CfPagesContext): Promise<Response> 
                 sanitized.status === 'visitor_blocked'
               ? 403
               : 503;
+        if (sanitized.status === 'visitor_blocked') {
+          markSessionHashRevoked(sessionTokenHash);
+        }
         logCarDiagnostic({
           traceId,
           endpoint,
           stage: 'central_get_view_session',
           service: 'supabase_get_car_view_session',
           httpStatus: statusCode,
-          errorType: statusCode === 503 ? 'malformed_upstream_payload' : 'upstream_card_rejected',
+          errorType:
+            sanitized.status === 'visitor_blocked'
+              ? 'visitor_blocked'
+              : statusCode === 503
+                ? 'malformed_upstream_payload'
+                : 'upstream_card_rejected',
         });
         return jsonResponse(sanitized, statusCode, headers, traceId);
       }
@@ -327,6 +359,17 @@ export async function onRequestPost(context: CfPagesContext): Promise<Response> 
     });
     return jsonResponse({status: 'session_expired'}, 410, headers, traceId);
   }
+  if (verified.record.vkh && verified.record.vkh !== visitorKeyDigest) {
+    logCarDiagnostic({
+      traceId,
+      endpoint,
+      stage: 'validate_visitor_key',
+      service: 'cloudflare_pages',
+      httpStatus: 410,
+      errorType: 'session_expired_or_missing_cookie',
+    });
+    return jsonResponse({status: 'session_expired'}, 410, headers, traceId);
+  }
 
   const resolveFunctionUrl =
     context.env.SUPABASE_CAR_PAGE_FUNCTION_URL ||
@@ -350,7 +393,10 @@ export async function onRequestPost(context: CfPagesContext): Promise<Response> 
     const upstream = await fetch(resolveFunctionUrl, {
       method: 'POST',
       headers: upstreamHeaders,
-      body: JSON.stringify({token_hash: verified.record.th}),
+      body: JSON.stringify({
+        token_hash: verified.record.th,
+        visitor_key: visitorKey,
+      }),
     });
 
     if (upstream.status === 404) {
@@ -384,18 +430,33 @@ export async function onRequestPost(context: CfPagesContext): Promise<Response> 
 
     if (upstream.status === 403) {
       const upstreamBody = await upstream.json().catch(() => null);
-      const status =
-        isPlainObject(upstreamBody) && upstreamBody.status === 'visitor_blocked'
-          ? 'visitor_blocked'
-          : 'inactive_or_suspended';
+      const isBlocked =
+        isPlainObject(upstreamBody) &&
+        (upstreamBody.status === 'visitor_blocked' ||
+          upstreamBody.error === 'visitor_blocked');
+      const status = isBlocked ? 'visitor_blocked' : 'inactive_or_suspended';
       logCarDiagnostic({
         traceId,
         endpoint,
         stage: 'transitional_get_car_page',
         service: 'supabase_get_car_visitor_page',
         httpStatus: 403,
-        errorType: 'upstream_card_rejected',
+        errorType: isBlocked ? 'visitor_blocked' : 'upstream_card_rejected',
       });
+      if (isBlocked) {
+        const revokedCookie = await buildRevokedTempSessionCookie(
+          context.request,
+          context.env,
+          sessionTokenHash,
+          nowMs
+        );
+        return jsonResponse(
+          {status},
+          403,
+          {...headers, 'Set-Cookie': revokedCookie},
+          traceId
+        );
+      }
       return jsonResponse({status}, 403, headers, traceId);
     }
 
@@ -439,8 +500,27 @@ export async function onRequestPost(context: CfPagesContext): Promise<Response> 
         stage: 'transitional_get_car_page',
         service: 'supabase_get_car_visitor_page',
         httpStatus: statusCode,
-        errorType: statusCode === 503 ? 'malformed_upstream_payload' : 'upstream_card_rejected',
+        errorType:
+          sanitized.status === 'visitor_blocked'
+            ? 'visitor_blocked'
+            : statusCode === 503
+              ? 'malformed_upstream_payload'
+              : 'upstream_card_rejected',
       });
+      if (sanitized.status === 'visitor_blocked') {
+        const revokedCookie = await buildRevokedTempSessionCookie(
+          context.request,
+          context.env,
+          sessionTokenHash,
+          nowMs
+        );
+        return jsonResponse(
+          sanitized,
+          statusCode,
+          {...headers, 'Set-Cookie': revokedCookie},
+          traceId
+        );
+      }
       return jsonResponse(sanitized, statusCode, headers, traceId);
     }
 

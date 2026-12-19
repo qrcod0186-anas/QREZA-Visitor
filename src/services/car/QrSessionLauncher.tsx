@@ -1,5 +1,6 @@
 import {useEffect, useState} from 'react';
 import {createCarViewSession} from '../../lib/carServiceApi';
+import {getOrCreateVisitorKey} from '../../lib/visitorIdentity';
 import type {VisitorPageStatus} from '../../types/visitor';
 import {CarVisitorErrorState, CarVisitorLoadingState} from './CarVisitorStates';
 
@@ -24,7 +25,15 @@ export function QrSessionLauncher({
     const controller = new AbortController();
     setErrorStatus(null);
 
-    createCarViewSession(token, controller.signal)
+    let visitorKey: string | undefined;
+    try {
+      visitorKey = getOrCreateVisitorKey();
+    } catch {
+      setErrorStatus('server_unavailable');
+      return;
+    }
+
+    createCarViewSession(token, controller.signal, visitorKey)
       .then((result) => {
         if (controller.signal.aborted) {
           return;
@@ -51,6 +60,7 @@ export function QrSessionLauncher({
     return (
       <CarVisitorErrorState
         status={errorStatus}
+        qrToken={token}
         onRetry={() => setRetryNonce((n) => n + 1)}
         onReturnHome={onNavigateHome ? () => onNavigateHome() : undefined}
       />

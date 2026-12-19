@@ -1,137 +1,283 @@
 // Proposed Supabase Edge Function (FOR REVIEW ONLY - NOT DEPLOYED)
 // Path in Supabase project: supabase/functions/get-car-view-session/index.ts
 
-import {createClient} from 'https://esm.sh/@supabase/supabase-js@2';
+import { createClient } from "npm:@supabase/supabase-js@2";
 
 const HASH_REGEX = /^[a-f0-9]{64}$/;
+const VISITOR_KEY_REGEX = /^[A-Za-z0-9_-]{32,128}$/;
 const MAX_BODY_BYTES = 8 * 1024;
 const SESSION_TTL_MS = 120_000;
 
 const BASE_HEADERS = {
-  'Content-Type': 'application/json',
-  'Cache-Control': 'no-store, no-cache, must-revalidate, private',
-  'Referrer-Policy': 'no-referrer',
-  'X-Content-Type-Options': 'nosniff',
+  "Content-Type": "application/json",
+  "Cache-Control": "no-store, no-cache, must-revalidate, private",
+  "Referrer-Policy": "no-referrer",
+  "X-Content-Type-Options": "nosniff",
 };
 
 function jsonResponse(payload: Record<string, unknown>, status: number): Response {
-  return new Response(JSON.stringify(payload), {status, headers: BASE_HEADERS});
+  return new Response(JSON.stringify(payload), { status, headers: BASE_HEADERS });
+}
+
+async function hmacSha256Hex(value: string, secret: string): Promise<string> {
+  const key = await crypto.subtle.importKey(
+    "raw",
+    new TextEncoder().encode(secret),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"]
+  );
+  const sig = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(value));
+  return [...new Uint8Array(sig)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+async function revokeSessionBestEffort(
+  admin: ReturnType<typeof createClient>,
+  sessionTokenHash: string
+): Promise<void> {
+  try {
+    await admin.rpc("invalidate_car_view_session", {
+      p_session_token_hash: sessionTokenHash,
+    });
+  } catch {
+    // Always still deny access even if revocation RPC fails
+  }
 }
 
 async function parseBoundedJson(
   req: Request
-): Promise<{ok: true; data: Record<string, unknown>} | {ok: false; status: number}> {
-  const declaredLen = Number(req.headers.get('content-length') || '');
+): Promise<{ ok: true; data: Record<string, unknown> } | { ok: false; status: number }> {
+  const declaredLen = Number(req.headers.get("content-length") || "");
   if (Number.isFinite(declaredLen) && declaredLen > MAX_BODY_BYTES) {
-    return {ok: false, status: 413};
+    return { ok: false, status: 413 };
   }
-  const raw = await req.text().catch(() => '');
+  const raw = await req.text().catch(() => "");
   if (!raw) {
-    return {ok: false, status: 400};
+    return { ok: false, status: 400 };
   }
   if (new TextEncoder().encode(raw).byteLength > MAX_BODY_BYTES) {
-    return {ok: false, status: 413};
+    return { ok: false, status: 413 };
   }
   try {
     const parsed: unknown = JSON.parse(raw);
-    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
-      return {ok: false, status: 400};
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+      return { ok: false, status: 400 };
     }
-    return {ok: true, data: parsed as Record<string, unknown>};
+    return { ok: true, data: parsed as Record<string, unknown> };
   } catch {
-    return {ok: false, status: 400};
+    return { ok: false, status: 400 };
   }
 }
 
 Deno.serve(async (req: Request) => {
-  if (req.method !== 'POST') {
-    return jsonResponse({status: 'method_not_allowed'}, 405);
+  if (req.method !== "POST") {
+    return jsonResponse({ status: "method_not_allowed" }, 405);
   }
 
   try {
     const parsed = await parseBoundedJson(req);
     if (!parsed.ok) {
       return jsonResponse(
-        {status: parsed.status === 413 ? 'invalid_request' : 'session_expired'},
+        { status: parsed.status === 413 ? "invalid_request" : "session_expired" },
         parsed.status === 413 ? 413 : 410
       );
     }
 
     const sessionTokenHash =
-      typeof parsed.data.session_token_hash === 'string'
+      typeof parsed.data.session_token_hash === "string"
         ? parsed.data.session_token_hash.trim()
-        : '';
+        : "";
+    const visitorKey =
+      typeof parsed.data.visitor_key === "string" ? parsed.data.visitor_key.trim() : "";
 
     if (!HASH_REGEX.test(sessionTokenHash)) {
-      return jsonResponse({status: 'session_expired'}, 410);
+      return jsonResponse({ status: "session_expired" }, 410);
+    }
+    if (!VISITOR_KEY_REGEX.test(visitorKey)) {
+      return jsonResponse({ status: "invalid_request" }, 400);
     }
 
-    const supabaseUrl = Deno.env.get('SUPABASE_URL') ?? '';
-    const serviceRoleKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? '';
-    const anonKey = Deno.env.get('SUPABASE_ANON_KEY') ?? '';
-    if (!supabaseUrl || !serviceRoleKey) {
-      return jsonResponse({status: 'server_unavailable'}, 503);
+    const supabaseUrl = Deno.env.get("SUPABASE_URL") ?? "";
+    const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
+    const anonKey = Deno.env.get("SUPABASE_ANON_KEY") ?? "";
+    const visitorHmacSecret = Deno.env.get("VISITOR_HMAC_SECRET") ?? "";
+    if (!supabaseUrl || !serviceRoleKey || !visitorHmacSecret) {
+      return jsonResponse({ status: "server_unavailable" }, 503);
     }
 
-    const admin = createClient(supabaseUrl, serviceRoleKey);
-    const {data, error} = await admin.rpc('verify_car_view_session', {
+    const admin = createClient(supabaseUrl, serviceRoleKey, {
+      auth: { persistSession: false, autoRefreshToken: false },
+    });
+    const { data, error } = await admin.rpc("verify_car_view_session", {
       p_session_token_hash: sessionTokenHash,
     });
 
     if (error) {
-      return jsonResponse({status: 'server_unavailable'}, 503);
+      return jsonResponse({ status: "server_unavailable" }, 503);
     }
 
     const row = Array.isArray(data) ? data[0] : data;
-    if (!row || row.is_valid !== true || typeof row.card_token_hash !== 'string') {
-      return jsonResponse({status: 'session_expired'}, 410);
+    if (!row || row.is_valid !== true || typeof row.card_token_hash !== "string") {
+      return jsonResponse({ status: "session_expired" }, 410);
     }
 
     const issuedAt = Date.parse(row.issued_at);
     const expiresAt = Math.min(Date.parse(row.expires_at), issuedAt + SESSION_TTL_MS);
     const serverNow = Date.parse(row.server_now);
-    if (!Number.isFinite(issuedAt) || !Number.isFinite(expiresAt) || !Number.isFinite(serverNow) || serverNow >= expiresAt) {
-      return jsonResponse({status: 'session_expired'}, 410);
+    if (
+      !Number.isFinite(issuedAt) ||
+      !Number.isFinite(expiresAt) ||
+      !Number.isFinite(serverNow) ||
+      serverNow >= expiresAt
+    ) {
+      return jsonResponse({ status: "session_expired" }, 410);
     }
 
-    // Fetch live vehicle/owner visibility using server-stored card_token_hash
+    // 1. Re-verify visitor block status BEFORE fetching or returning ANY vehicle data
+    const visitorHash = await hmacSha256Hex(visitorKey, visitorHmacSecret);
+    const { data: visitorRow, error: visitorErr } = await admin
+      .from("car_visitor_devices")
+      .select("id,status")
+      .eq("visitor_key_hash", visitorHash)
+      .maybeSingle();
+
+    if (visitorErr) {
+      return jsonResponse({ status: "server_unavailable" }, 503);
+    }
+
+    // Resolve card_id (returned by verify_car_view_session on DEV, with safe qr_cards fallback)
+    let cardId: string | null =
+      typeof row.card_id === "string" && row.card_id.length > 0 ? row.card_id : null;
+    if (!cardId) {
+      const { data: card, error: cardLookupErr } = await admin
+        .from("qr_cards")
+        .select("id,status,services!inner(service_code)")
+        .eq("qr_token_hash", row.card_token_hash)
+        .eq("status", "active")
+        .eq("services.service_code", "car")
+        .maybeSingle();
+      if (cardLookupErr) {
+        return jsonResponse({ status: "server_unavailable" }, 503);
+      }
+      if (!card) {
+        return jsonResponse({ status: "invalid_or_not_found" }, 404);
+      }
+      cardId = card.id;
+    }
+
+    // Check session-bound visitor_device_id when available (review-only migration column)
+    const boundVisitorDeviceId =
+      typeof row.visitor_device_id === "string" && row.visitor_device_id.length > 0
+        ? row.visitor_device_id
+        : null;
+
+    if (boundVisitorDeviceId && boundVisitorDeviceId !== visitorRow?.id) {
+      const { data: boundVisitor, error: boundVisitorErr } = await admin
+        .from("car_visitor_devices")
+        .select("id,status")
+        .eq("id", boundVisitorDeviceId)
+        .maybeSingle();
+      if (boundVisitorErr) {
+        return jsonResponse({ status: "server_unavailable" }, 503);
+      }
+      if (boundVisitor && boundVisitor.status !== "active") {
+        await revokeSessionBestEffort(admin, sessionTokenHash);
+        return jsonResponse({ status: "visitor_blocked" }, 403);
+      }
+      const { data: boundBlockData, error: boundBlockErr } = await admin.rpc(
+        "check_car_visitor_block",
+        {
+          p_card_id: cardId,
+          p_visitor_device_id: boundVisitorDeviceId,
+        }
+      );
+      if (boundBlockErr) {
+        return jsonResponse({ status: "server_unavailable" }, 503);
+      }
+      const boundBlockRow = Array.isArray(boundBlockData) ? boundBlockData[0] : boundBlockData;
+      if (boundBlockRow?.is_blocked === true) {
+        await revokeSessionBestEffort(admin, sessionTokenHash);
+        return jsonResponse({ status: "visitor_blocked" }, 403);
+      }
+      // Prevent reusing a session bound to a different visitor identity
+      await revokeSessionBestEffort(admin, sessionTokenHash);
+      return jsonResponse({ status: "session_expired" }, 410);
+    }
+
+    if (visitorRow) {
+      if (visitorRow.status !== "active") {
+        await revokeSessionBestEffort(admin, sessionTokenHash);
+        return jsonResponse({ status: "visitor_blocked" }, 403);
+      }
+
+      const { data: blockData, error: blockErr } = await admin.rpc(
+        "check_car_visitor_block",
+        {
+          p_card_id: cardId,
+          p_visitor_device_id: visitorRow.id,
+        }
+      );
+      if (blockErr) {
+        return jsonResponse({ status: "server_unavailable" }, 503);
+      }
+      const blockRow = Array.isArray(blockData) ? blockData[0] : blockData;
+      if (blockRow?.is_blocked === true) {
+        await revokeSessionBestEffort(admin, sessionTokenHash);
+        return jsonResponse({ status: "visitor_blocked" }, 403);
+      }
+    }
+
+    // 2. Fetch live vehicle/owner visibility using server-stored card_token_hash
     const authToken = anonKey || serviceRoleKey;
     const cardRes = await fetch(
-      `${supabaseUrl.replace(/\/$/, '')}/functions/v1/get-car-visitor-page`,
+      `${supabaseUrl.replace(/\/$/, "")}/functions/v1/get-car-visitor-page`,
       {
-        method: 'POST',
+        method: "POST",
         headers: {
-          'Content-Type': 'application/json',
+          "Content-Type": "application/json",
           apikey: authToken,
           Authorization: `Bearer ${authToken}`,
         },
-        body: JSON.stringify({token_hash: row.card_token_hash}),
+        body: JSON.stringify({
+          token_hash: row.card_token_hash,
+          visitor_key: visitorKey,
+        }),
       }
     );
 
     if (!cardRes.ok) {
       const errBody = (await cardRes.json().catch(() => null)) as Record<string, unknown> | null;
+      const isBlocked =
+        cardRes.status === 403 &&
+        (errBody?.status === "visitor_blocked" || errBody?.error === "visitor_blocked");
+      if (isBlocked) {
+        await revokeSessionBestEffort(admin, sessionTokenHash);
+        return jsonResponse({ status: "visitor_blocked" }, 403);
+      }
       const errStatus =
-        typeof errBody?.status === 'string'
+        typeof errBody?.status === "string"
           ? errBody.status
           : cardRes.status === 404
-            ? 'invalid_or_not_found'
+            ? "invalid_or_not_found"
             : cardRes.status === 403
-              ? 'inactive_or_suspended'
-              : 'server_unavailable';
+              ? "inactive_or_suspended"
+              : "server_unavailable";
       const mappedCode =
         cardRes.status === 404 ? 404 : cardRes.status === 403 ? 403 : 503;
-      return jsonResponse({status: errStatus}, mappedCode);
+      return jsonResponse({ status: errStatus }, mappedCode);
     }
 
     const cardPayload = (await cardRes.json().catch(() => null)) as Record<string, unknown> | null;
-    if (!cardPayload || cardPayload.status !== 'valid') {
+    if (!cardPayload || cardPayload.status !== "valid") {
+      if (cardPayload?.status === "visitor_blocked") {
+        await revokeSessionBestEffort(admin, sessionTokenHash);
+      }
       return jsonResponse(
         {
           status:
-            typeof cardPayload?.status === 'string'
+            typeof cardPayload?.status === "string"
               ? cardPayload.status
-              : 'inactive_or_suspended',
+              : "inactive_or_suspended",
         },
         403
       );
@@ -150,6 +296,6 @@ Deno.serve(async (req: Request) => {
       200
     );
   } catch {
-    return jsonResponse({status: 'server_unavailable'}, 503);
+    return jsonResponse({ status: "server_unavailable" }, 503);
   }
 });

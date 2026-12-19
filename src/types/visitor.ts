@@ -107,3 +107,16 @@ export interface VisitorDeviceMetadata {
   browserName: string | null;
   browserVersion: string | null;
 }
+
+export type UnblockRequestOutcomeStatus =
+  | 'submitted'
+  | 'already_open'
+  | 'limit_reached'
+  | 'not_blocked'
+  | 'security_failed'
+  | 'invalid_request'
+  | 'server_unavailable';
+
+export interface SubmitUnblockRequestResult {
+  status: UnblockRequestOutcomeStatus;
+}

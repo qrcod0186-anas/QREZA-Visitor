@@ -1,6 +1,7 @@
 import { createClient } from "npm:@supabase/supabase-js@2";
 
 const HASH_REGEX = /^[a-f0-9]{64}$/;
+const VISITOR_KEY_REGEX = /^[A-Za-z0-9_-]{32,128}$/;
 const MAX_BODY_BYTES = 8 * 1024;
 
 const BASE_HEADERS = {
@@ -12,6 +13,18 @@ const BASE_HEADERS = {
 
 function jsonResponse(payload: Record<string, unknown>, status: number): Response {
   return new Response(JSON.stringify(payload), { status, headers: BASE_HEADERS });
+}
+
+async function hmacSha256Hex(value: string, secret: string): Promise<string> {
+  const key = await crypto.subtle.importKey(
+    "raw",
+    new TextEncoder().encode(secret),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"]
+  );
+  const sig = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(value));
+  return [...new Uint8Array(sig)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
 async function parseBoundedJson(
@@ -59,19 +72,91 @@ Deno.serve(async (req: Request) => {
       typeof parsed.data.session_token_hash === "string"
         ? parsed.data.session_token_hash.trim()
         : "";
+    const visitorKey =
+      typeof parsed.data.visitor_key === "string" ? parsed.data.visitor_key.trim() : "";
 
     if (!HASH_REGEX.test(ch) || !HASH_REGEX.test(sh)) {
       return jsonResponse({ status: "invalid_or_not_found" }, 404);
+    }
+    if (!VISITOR_KEY_REGEX.test(visitorKey)) {
+      return jsonResponse({ status: "invalid_request" }, 400);
     }
 
     const supabaseUrl = Deno.env.get("SUPABASE_URL") ?? "";
     const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
     const anonKey = Deno.env.get("SUPABASE_ANON_KEY") ?? "";
-    if (!supabaseUrl || !serviceRoleKey) {
+    const visitorHmacSecret = Deno.env.get("VISITOR_HMAC_SECRET") ?? "";
+    if (!supabaseUrl || !serviceRoleKey || !visitorHmacSecret) {
       return jsonResponse({ status: "server_unavailable" }, 503);
     }
 
-    // 1. Verify card status & visitor block via existing get-car-visitor-page
+    const db = createClient(supabaseUrl, serviceRoleKey, {
+      auth: { persistSession: false, autoRefreshToken: false },
+    });
+
+    // 1. Check global visitor block BEFORE looking up card details or creating any session/notification
+    const visitorHash = await hmacSha256Hex(visitorKey, visitorHmacSecret);
+    const { data: visitorRow, error: visitorErr } = await db
+      .from("car_visitor_devices")
+      .select("id,status")
+      .eq("visitor_key_hash", visitorHash)
+      .maybeSingle();
+
+    if (visitorErr) {
+      return jsonResponse({ status: "server_unavailable" }, 503);
+    }
+    if (visitorRow && visitorRow.status !== "active") {
+      return jsonResponse({ status: "visitor_blocked" }, 403);
+    }
+
+    // 2. Verify active car card & active owner activation, then check per-card visitor block
+    const { data: card, error: cardErr } = await db
+      .from("qr_cards")
+      .select("id,status,services!inner(service_code)")
+      .eq("qr_token_hash", ch)
+      .eq("status", "active")
+      .eq("services.service_code", "car")
+      .maybeSingle();
+
+    if (cardErr) {
+      return jsonResponse({ status: "server_unavailable" }, 503);
+    }
+    if (!card) {
+      return jsonResponse({ status: "invalid_or_not_found" }, 404);
+    }
+
+    const { data: activation, error: activationErr } = await db
+      .from("card_activations")
+      .select("user_id")
+      .eq("card_id", card.id)
+      .is("deactivated_at", null)
+      .maybeSingle();
+
+    if (activationErr) {
+      return jsonResponse({ status: "server_unavailable" }, 503);
+    }
+    if (!activation) {
+      return jsonResponse({ status: "inactive_or_suspended" }, 403);
+    }
+
+    if (visitorRow) {
+      const { data: blockData, error: blockErr } = await db.rpc(
+        "check_car_visitor_block",
+        {
+          p_card_id: card.id,
+          p_visitor_device_id: visitorRow.id,
+        }
+      );
+      if (blockErr) {
+        return jsonResponse({ status: "server_unavailable" }, 503);
+      }
+      const blockRow = Array.isArray(blockData) ? blockData[0] : blockData;
+      if (blockRow?.is_blocked === true) {
+        return jsonResponse({ status: "visitor_blocked" }, 403);
+      }
+    }
+
+    // 3. Verify card visibility via existing get-car-visitor-page
     const authToken = anonKey || serviceRoleKey;
     const cardRes = await fetch(
       `${supabaseUrl.replace(/\/$/, "")}/functions/v1/get-car-visitor-page`,
@@ -82,7 +167,7 @@ Deno.serve(async (req: Request) => {
           apikey: authToken,
           Authorization: `Bearer ${authToken}`,
         },
-        body: JSON.stringify({ token_hash: ch }),
+        body: JSON.stringify({ token_hash: ch, visitor_key: visitorKey }),
       }
     );
 
@@ -92,7 +177,7 @@ Deno.serve(async (req: Request) => {
     if (cardRes.status === 403) {
       const errBody = (await cardRes.json().catch(() => null)) as Record<string, unknown> | null;
       const status =
-        errBody?.status === "visitor_blocked"
+        errBody?.status === "visitor_blocked" || errBody?.error === "visitor_blocked"
           ? "visitor_blocked"
           : "inactive_or_suspended";
       return jsonResponse({ status }, 403);
@@ -114,10 +199,10 @@ Deno.serve(async (req: Request) => {
       );
     }
 
-    // 2. Atomically create 120s session (and optional qr_view_opened notification inside DB RPC)
-    const db = createClient(supabaseUrl, serviceRoleKey, {
-      auth: { persistSession: false, autoRefreshToken: false },
-    });
+    // 4. Atomically create 120s session (and optional qr_view_opened notification inside DB RPC).
+    //    NOTE: Keeps the deployed 2-arg RPC signature on DEV. Once the review-only migration
+    //    20261219000100_qreza_car_view_session_visitor_block_enforcement.sql is reviewed and applied,
+    //    bind visitor_device_id onto car_view_sessions using bind_car_view_session_visitor.
     const { data, error } = await db.rpc("create_car_view_session", {
       p_session_token_hash: sh,
       p_card_token_hash: ch,

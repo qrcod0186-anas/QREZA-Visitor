@@ -34,10 +34,15 @@ import {
   onRequestPost as invalidatePost,
 } from '../functions/api/public/car/session-invalidate';
 import {
+  onRequestOptions as unblockOptions,
+  onRequestPost as unblockPost,
+} from '../functions/api/public/car/unblock-request';
+import {
   createCarViewSession,
   invalidateCarViewSession,
   resolveCarViewSession,
   submitCarVisitorAlert,
+  submitCarVisitorUnblockRequest,
 } from '../src/lib/carServiceApi';
 import {matchVisitorRoute} from '../src/lib/routeMatcher';
 import {collectVisitorDeviceMetadata} from '../src/lib/visitorDeviceMetadata';
@@ -167,7 +172,7 @@ test('1 & 2: session/create issues a distinct random temporary link /v/:sessionT
 
   try {
     const res1 = await sessionCreatePost({
-      request: makePostRequest('/api/public/car/session/create', {token: VALID_TOKEN}),
+      request: makePostRequest('/api/public/car/session/create', {token: VALID_TOKEN, visitorKey: VALID_VISITOR_KEY}),
       env,
     });
     assert.equal(res1.status, 200);
@@ -193,7 +198,7 @@ test('1 & 2: session/create issues a distinct random temporary link /v/:sessionT
     assert.equal(json1.ownerDisplayName, undefined);
 
     const res2 = await sessionCreatePost({
-      request: makePostRequest('/api/public/car/session/create', {token: VALID_TOKEN}),
+      request: makePostRequest('/api/public/car/session/create', {token: VALID_TOKEN, visitorKey: VALID_VISITOR_KEY}),
       env,
     });
     assert.equal(res2.status, 200);
@@ -235,7 +240,7 @@ test('3, 4, 6 & 7: session/view works for 120s, never extends expiresAt on refre
     Date.now = () => t0;
 
     const createRes = await sessionCreatePost({
-      request: makePostRequest('/api/public/car/session/create', {token: VALID_TOKEN}),
+      request: makePostRequest('/api/public/car/session/create', {token: VALID_TOKEN, visitorKey: VALID_VISITOR_KEY}),
       env,
     });
     assert.equal(createRes.status, 200);
@@ -254,7 +259,7 @@ test('3, 4, 6 & 7: session/view works for 120s, never extends expiresAt on refre
     const view1 = await sessionViewPost({
       request: makePostRequest(
         '/api/public/car/session/view',
-        {sessionToken: created.sessionToken},
+        {sessionToken: created.sessionToken, visitorKey: VALID_VISITOR_KEY},
         {Cookie: cookiePair}
       ),
       env,
@@ -274,7 +279,7 @@ test('3, 4, 6 & 7: session/view works for 120s, never extends expiresAt on refre
     const view2 = await sessionViewPost({
       request: makePostRequest(
         '/api/public/car/session/view',
-        {sessionToken: created.sessionToken},
+        {sessionToken: created.sessionToken, visitorKey: VALID_VISITOR_KEY},
         {Cookie: cookiePair}
       ),
       env,
@@ -291,7 +296,7 @@ test('3, 4, 6 & 7: session/view works for 120s, never extends expiresAt on refre
     const expiredView = await sessionViewPost({
       request: makePostRequest(
         '/api/public/car/session/view',
-        {sessionToken: created.sessionToken},
+        {sessionToken: created.sessionToken, visitorKey: VALID_VISITOR_KEY},
         {Cookie: cookiePair}
       ),
       env,
@@ -383,7 +388,7 @@ test('5: expired or central DB session is rejected from another browser (differe
 
     // Browser 1 launches /q/:token
     const createRes = await sessionCreatePost({
-      request: makePostRequest('/api/public/car/session/create', {token: VALID_TOKEN}),
+      request: makePostRequest('/api/public/car/session/create', {token: VALID_TOKEN, visitorKey: VALID_VISITOR_KEY}),
       env: centralEnv,
     });
     assert.equal(createRes.status, 200);
@@ -394,6 +399,7 @@ test('5: expired or central DB session is rejected from another browser (differe
     const browser2ExpiredRes = await sessionViewPost({
       request: makePostRequest('/api/public/car/session/view', {
         sessionToken: created.sessionToken,
+        visitorKey: VALID_VISITOR_KEY,
       }),
       env: centralEnv,
     });
@@ -404,6 +410,7 @@ test('5: expired or central DB session is rejected from another browser (differe
     const transitionalOtherBrowser = await sessionViewPost({
       request: makePostRequest('/api/public/car/session/view', {
         sessionToken: created.sessionToken,
+        visitorKey: VALID_VISITOR_KEY,
       }),
       env: {
         SUPABASE_URL: 'https://example.supabase.co',
@@ -446,7 +453,7 @@ test('8 & 10: invalidating Visitor A session prevents viewing/alerting for A (ev
 
     // Visitor A session
     const createA = await sessionCreatePost({
-      request: makePostRequest('/api/public/car/session/create', {token: VALID_TOKEN}),
+      request: makePostRequest('/api/public/car/session/create', {token: VALID_TOKEN, visitorKey: VALID_VISITOR_KEY}),
       env,
     });
     const jsonA = (await createA.json()) as {sessionToken: string};
@@ -455,7 +462,7 @@ test('8 & 10: invalidating Visitor A session prevents viewing/alerting for A (ev
     // Visitor B session on the exact same car QR token
     Date.now = () => t0 + 10_000;
     const createB = await sessionCreatePost({
-      request: makePostRequest('/api/public/car/session/create', {token: VALID_TOKEN}),
+      request: makePostRequest('/api/public/car/session/create', {token: VALID_TOKEN, visitorKey: VALID_VISITOR_KEY}),
       env,
     });
     const jsonB = (await createB.json()) as {sessionToken: string};
@@ -479,7 +486,7 @@ test('8 & 10: invalidating Visitor A session prevents viewing/alerting for A (ev
     const replayViewA = await sessionViewPost({
       request: makePostRequest(
         '/api/public/car/session/view',
-        {sessionToken: jsonA.sessionToken},
+        {sessionToken: jsonA.sessionToken, visitorKey: VALID_VISITOR_KEY},
         {Cookie: cookieA}
       ),
       env,
@@ -508,7 +515,7 @@ test('8 & 10: invalidating Visitor A session prevents viewing/alerting for A (ev
     const viewB = await sessionViewPost({
       request: makePostRequest(
         '/api/public/car/session/view',
-        {sessionToken: jsonB.sessionToken},
+        {sessionToken: jsonB.sessionToken, visitorKey: VALID_VISITOR_KEY},
         {Cookie: cookieB}
       ),
       env,
@@ -587,7 +594,7 @@ test('9 & 11: alert requires active sessionToken (rejects QR token alone and exp
 
     // Create active temporary session
     const createRes = await sessionCreatePost({
-      request: makePostRequest('/api/public/car/session/create', {token: VALID_TOKEN}),
+      request: makePostRequest('/api/public/car/session/create', {token: VALID_TOKEN, visitorKey: VALID_VISITOR_KEY}),
       env,
     });
     const created = (await createRes.json()) as {sessionToken: string};
@@ -782,7 +789,7 @@ test('4 & 5: central mode shares /v/:sessionToken across devices and refresh con
     Date.now = () => t0;
 
     const createRes = await sessionCreatePost({
-      request: makePostRequest('/api/public/car/session/create', {token: VALID_TOKEN}),
+      request: makePostRequest('/api/public/car/session/create', {token: VALID_TOKEN, visitorKey: VALID_VISITOR_KEY}),
       env: centralEnv,
     });
     assert.equal(createRes.status, 200);
@@ -797,6 +804,7 @@ test('4 & 5: central mode shares /v/:sessionToken across devices and refresh con
     const device2FirstView = await sessionViewPost({
       request: makePostRequest('/api/public/car/session/view', {
         sessionToken: created.sessionToken,
+        visitorKey: VALID_VISITOR_KEY,
       }),
       env: centralEnv,
     });
@@ -812,6 +820,7 @@ test('4 & 5: central mode shares /v/:sessionToken across devices and refresh con
     const device2Refresh = await sessionViewPost({
       request: makePostRequest('/api/public/car/session/view', {
         sessionToken: created.sessionToken,
+        visitorKey: VALID_VISITOR_KEY,
       }),
       env: centralEnv,
     });
@@ -829,6 +838,7 @@ test('4 & 5: central mode shares /v/:sessionToken across devices and refresh con
     const device2Expired = await sessionViewPost({
       request: makePostRequest('/api/public/car/session/view', {
         sessionToken: created.sessionToken,
+        visitorKey: VALID_VISITOR_KEY,
       }),
       env: centralEnv,
     });
@@ -922,7 +932,7 @@ test('15: fails closed with 503 when Supabase or central RPC fails across create
 
   try {
     const createFail = await sessionCreatePost({
-      request: makePostRequest('/api/public/car/session/create', {token: VALID_TOKEN}),
+      request: makePostRequest('/api/public/car/session/create', {token: VALID_TOKEN, visitorKey: VALID_VISITOR_KEY}),
       env: centralEnv,
     });
     assert.equal(createFail.status, 503);
@@ -931,6 +941,7 @@ test('15: fails closed with 503 when Supabase or central RPC fails across create
     const viewFail = await sessionViewPost({
       request: makePostRequest('/api/public/car/session/view', {
         sessionToken: 'ValidLengthSessionToken_ForFailureTest_1234',
+        visitorKey: VALID_VISITOR_KEY,
       }),
       env: centralEnv,
     });
@@ -985,7 +996,7 @@ test('transitional secret isolation: public SUPABASE_ANON_KEY cannot decrypt/for
       SUPABASE_ANON_KEY: 'public-anon-key-only',
     };
     const createRes = await sessionCreatePost({
-      request: makePostRequest('/api/public/car/session/create', {token: VALID_TOKEN}),
+      request: makePostRequest('/api/public/car/session/create', {token: VALID_TOKEN, visitorKey: VALID_VISITOR_KEY}),
       env: envWithOnlyAnon,
     });
     assert.equal(createRes.status, 200);
@@ -997,7 +1008,7 @@ test('transitional secret isolation: public SUPABASE_ANON_KEY cannot decrypt/for
     const sameIsolateView = await sessionViewPost({
       request: makePostRequest(
         '/api/public/car/session/view',
-        {sessionToken: created.sessionToken},
+        {sessionToken: created.sessionToken, visitorKey: VALID_VISITOR_KEY},
         {Cookie: cookiePair}
       ),
       env: envWithOnlyAnon,
@@ -1008,7 +1019,7 @@ test('transitional secret isolation: public SUPABASE_ANON_KEY cannot decrypt/for
     const mismatchView = await sessionViewPost({
       request: makePostRequest(
         '/api/public/car/session/view',
-        {sessionToken: created.sessionToken},
+        {sessionToken: created.sessionToken, visitorKey: VALID_VISITOR_KEY},
         {Cookie: cookiePair}
       ),
       env: {
@@ -1295,7 +1306,7 @@ test('central mode supports snake_case and ISO timestamp session metadata on cre
 
   try {
     const createRes = await sessionCreatePost({
-      request: makePostRequest('/api/public/car/session/create', {token: VALID_TOKEN}),
+      request: makePostRequest('/api/public/car/session/create', {token: VALID_TOKEN, visitorKey: VALID_VISITOR_KEY}),
       env: centralEnv,
     });
     assert.equal(createRes.status, 200);
@@ -1307,6 +1318,7 @@ test('central mode supports snake_case and ISO timestamp session metadata on cre
     const viewRes = await sessionViewPost({
       request: makePostRequest('/api/public/car/session/view', {
         sessionToken: created.sessionToken,
+        visitorKey: VALID_VISITOR_KEY,
       }),
       env: centralEnv,
     });
@@ -1350,7 +1362,7 @@ test('safe diagnostics: logs stage/service/httpStatus/errorType/traceId without 
 
   try {
     const failCreate = await sessionCreatePost({
-      request: makePostRequest('/api/public/car/session/create', {token: VALID_TOKEN}),
+      request: makePostRequest('/api/public/car/session/create', {token: VALID_TOKEN, visitorKey: VALID_VISITOR_KEY}),
       env: {
         SUPABASE_URL: 'https://example.supabase.co',
         SUPABASE_ANON_KEY: 'anon-key',
@@ -1364,7 +1376,10 @@ test('safe diagnostics: logs stage/service/httpStatus/errorType/traceId without 
     assert.deepEqual(createJson, {status: 'server_unavailable'});
 
     const failView = await sessionViewPost({
-      request: makePostRequest('/api/public/car/session/view', {sessionToken: sessionTok}),
+      request: makePostRequest('/api/public/car/session/view', {
+        sessionToken: sessionTok,
+        visitorKey: VALID_VISITOR_KEY,
+      }),
       env: {
         SUPABASE_URL: 'https://example.supabase.co',
         SUPABASE_ANON_KEY: 'anon-key',
@@ -1822,7 +1837,7 @@ test('alert proxy & 120s session expiry: strips forbidden client fields, leaks z
     const t0 = 1_700_000_000_000;
     Date.now = () => t0;
     const create1 = await sessionCreatePost({
-      request: makePostRequest('/api/public/car/session/create', {token: VALID_TOKEN}),
+      request: makePostRequest('/api/public/car/session/create', {token: VALID_TOKEN, visitorKey: VALID_VISITOR_KEY}),
       env,
     });
     assert.equal(create1.status, 200);
@@ -1882,7 +1897,7 @@ test('alert proxy & 120s session expiry: strips forbidden client fields, leaks z
     const expiredView = await sessionViewPost({
       request: makePostRequest(
         '/api/public/car/session/view',
-        {sessionToken: s1.sessionToken},
+        {sessionToken: s1.sessionToken, visitorKey: VALID_VISITOR_KEY},
         {Cookie: cookie1}
       ),
       env,
@@ -1891,7 +1906,7 @@ test('alert proxy & 120s session expiry: strips forbidden client fields, leaks z
     assert.deepEqual(await expiredView.json(), {status: 'session_expired'});
 
     const create2 = await sessionCreatePost({
-      request: makePostRequest('/api/public/car/session/create', {token: VALID_TOKEN}),
+      request: makePostRequest('/api/public/car/session/create', {token: VALID_TOKEN, visitorKey: VALID_VISITOR_KEY}),
       env,
     });
     assert.equal(create2.status, 200);
@@ -1994,6 +2009,478 @@ test('network_hash source guard: untrusted IP headers and client network_hash ar
     const priorHash = await sha256Hex('prior-trusted-value');
     assert.equal(coalesce(null, priorHash), priorHash);
     assert.equal(coalesce(null, null), null);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('visitor block security: direct calls without valid visitorKey cannot bypass checks on create, view, resolve, or alert', async () => {
+  resetIsolateSessionCacheForTests();
+  const originalFetch = globalThis.fetch;
+  let fetchCalls = 0;
+  globalThis.fetch = (async () => {
+    fetchCalls += 1;
+    return new Response(
+      JSON.stringify({
+        status: 'valid',
+        ownerDisplayName: 'بيانات خاصة',
+        vehicle: {label: 'كامري', color: 'أبيض', plateHint: '1234'},
+      }),
+      {status: 200}
+    );
+  }) as typeof fetch;
+
+  const env: CfEnv = {
+    SUPABASE_URL: 'https://example.supabase.co',
+    SUPABASE_ANON_KEY: 'anon-key',
+    SUPABASE_CAR_SESSIONS_ENABLED: 'true',
+  };
+
+  try {
+    const validSession = 'ValidSessionToken_BlockBypassCheck_123456789';
+    for (const badKey of [undefined, '', 'short', 'invalid key with spaces!']) {
+      const cRes = await sessionCreatePost({
+        request: makePostRequest('/api/public/car/session/create', {
+          token: VALID_TOKEN,
+          ...(badKey !== undefined ? {visitorKey: badKey} : {}),
+        }),
+        env,
+      });
+      assert.equal(cRes.status, 400);
+      assert.deepEqual(await cRes.json(), {status: 'invalid_request'});
+
+      const vRes = await sessionViewPost({
+        request: makePostRequest('/api/public/car/session/view', {
+          sessionToken: validSession,
+          ...(badKey !== undefined ? {visitorKey: badKey} : {}),
+        }),
+        env,
+      });
+      assert.equal(vRes.status, 400);
+      assert.deepEqual(await vRes.json(), {status: 'invalid_request'});
+
+      const rRes = await resolvePost({
+        request: makePostRequest('/api/public/car/resolve', {
+          token: VALID_TOKEN,
+          ...(badKey !== undefined ? {visitorKey: badKey} : {}),
+        }),
+        env,
+      });
+      assert.equal(rRes.status, 400);
+      assert.deepEqual(await rRes.json(), {status: 'invalid_request'});
+    }
+
+    const aRes = await alertPost({
+      request: makePostRequest('/api/public/car/alert', {
+        sessionToken: validSession,
+        alertType: 'lights_on',
+        details: '',
+        turnstileToken: 'cf-tok',
+      }),
+      env,
+    });
+    assert.equal(aRes.status, 400);
+    assert.equal(fetchCalls, 0);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('visitor block security: per-card & global blocks return 403 visitor_blocked with zero vehicle data and revoke active sessions', async () => {
+  resetIsolateSessionCacheForTests();
+  const originalFetch = globalThis.fetch;
+  const originalDateNow = Date.now;
+  const OTHER_CARD_TOKEN =
+    'f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f00';
+  const BLOCKED_CARD_KEY = 'BlockedPerCardVisitorKey_1234567890abcdef';
+  const GLOBAL_BLOCKED_KEY = 'GlobalBlockedVisitorKey_1234567890abcdef';
+  const UNBLOCKED_KEY = 'UnblockedVisitorKey_1234567890abcdef12345';
+
+  const perCardBlocked = new Set<string>([BLOCKED_CARD_KEY]);
+  const globallyBlocked = new Set<string>([GLOBAL_BLOCKED_KEY]);
+
+  const cardHashA = (await hashQrCardTokenHex(VALID_TOKEN))!;
+  const cardHashB = (await hashQrCardTokenHex(OTHER_CARD_TOKEN))!;
+  const sessionOwners = new Map<string, string>(); // sessionHash -> cardHash
+
+  globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
+    const target = String(url);
+    const body = JSON.parse(String(init?.body || '{}')) as Record<string, unknown>;
+    const vKey = typeof body.visitor_key === 'string' ? body.visitor_key : '';
+
+    if (target.endsWith('/create-car-view-session')) {
+      const th = String(body.token_hash || '');
+      const sh = String(body.session_token_hash || '');
+      if (globallyBlocked.has(vKey)) {
+        return new Response(JSON.stringify({status: 'visitor_blocked'}), {status: 403});
+      }
+      if (th === cardHashA && perCardBlocked.has(vKey)) {
+        return new Response(JSON.stringify({status: 'visitor_blocked'}), {status: 403});
+      }
+      sessionOwners.set(sh, th);
+      const now = Date.now();
+      return new Response(
+        JSON.stringify({
+          status: 'session_created',
+          sessionId: `sid-${sh.slice(0, 8)}`,
+          issuedAt: now,
+          expiresAt: now + CAR_VIEW_SESSION_TTL_MS,
+          serverNow: now,
+        }),
+        {status: 200}
+      );
+    }
+
+    if (target.endsWith('/get-car-view-session')) {
+      const sh = String(body.session_token_hash || '');
+      const th = sessionOwners.get(sh);
+      if (globallyBlocked.has(vKey) || (th === cardHashA && perCardBlocked.has(vKey))) {
+        return new Response(JSON.stringify({status: 'visitor_blocked'}), {status: 403});
+      }
+      const now = Date.now();
+      return new Response(
+        JSON.stringify({
+          status: 'valid',
+          ownerDisplayName: 'أحمد السائق',
+          vehicle: {label: 'تويوتا كامري', color: 'أبيض', plateHint: 'ق ر ز 9999'},
+          contact: {phoneAllowed: false, phoneE164: null},
+          viewSession: {
+            sessionId: `sid-${sh.slice(0, 8)}`,
+            issuedAt: now,
+            expiresAt: now + CAR_VIEW_SESSION_TTL_MS,
+            serverNow: now,
+          },
+        }),
+        {status: 200}
+      );
+    }
+
+    // Transitional get-car-visitor-page
+    const th = String(body.token_hash || '');
+    if (globallyBlocked.has(vKey) || (th === cardHashA && perCardBlocked.has(vKey))) {
+      return new Response(JSON.stringify({status: 'visitor_blocked'}), {status: 403});
+    }
+    return new Response(
+      JSON.stringify({
+        status: 'valid',
+        ownerDisplayName: 'أحمد السائق',
+        vehicle: {label: 'تويوتا كامري', color: 'أبيض', plateHint: 'ق ر ز 9999'},
+        contact: {phoneAllowed: false, phoneE164: null},
+      }),
+      {status: 200}
+    );
+  }) as typeof fetch;
+
+  const centralEnv: CfEnv = {
+    SUPABASE_URL: 'https://example.supabase.co',
+    SUPABASE_ANON_KEY: 'anon-key',
+    SUPABASE_CAR_SESSIONS_ENABLED: 'true',
+  };
+  const transitionalEnv: CfEnv = {
+    SUPABASE_URL: 'https://example.supabase.co',
+    SUPABASE_ANON_KEY: 'anon-key',
+    CAR_VIEW_SESSION_SECRET: 'test-block-secret-0123456789abcdef',
+  };
+
+  try {
+    const t0 = 1_700_000_000_000;
+    Date.now = () => t0;
+
+    // 1. Per-card blocked cannot create session on card A (zero vehicle data), CAN open card B
+    const blockedCreateA = await sessionCreatePost({
+      request: makePostRequest('/api/public/car/session/create', {
+        token: VALID_TOKEN,
+        visitorKey: BLOCKED_CARD_KEY,
+      }),
+      env: centralEnv,
+    });
+    assert.equal(blockedCreateA.status, 403);
+    assert.deepEqual(await blockedCreateA.json(), {status: 'visitor_blocked'});
+
+    const allowedCreateB = await sessionCreatePost({
+      request: makePostRequest('/api/public/car/session/create', {
+        token: OTHER_CARD_TOKEN,
+        visitorKey: BLOCKED_CARD_KEY,
+      }),
+      env: centralEnv,
+    });
+    assert.equal(allowedCreateB.status, 200);
+
+    // 2. Globally blocked cannot view card A OR card B (central or legacy /resolve)
+    for (const token of [VALID_TOKEN, OTHER_CARD_TOKEN]) {
+      const gCreate = await sessionCreatePost({
+        request: makePostRequest('/api/public/car/session/create', {
+          token,
+          visitorKey: GLOBAL_BLOCKED_KEY,
+        }),
+        env: centralEnv,
+      });
+      assert.equal(gCreate.status, 403);
+      assert.deepEqual(await gCreate.json(), {status: 'visitor_blocked'});
+
+      const gResolve = await resolvePost({
+        request: makePostRequest('/api/public/car/resolve', {
+          token,
+          visitorKey: GLOBAL_BLOCKED_KEY,
+        }),
+        env: transitionalEnv,
+      });
+      assert.equal(gResolve.status, 403);
+      assert.deepEqual(await gResolve.json(), {status: 'visitor_blocked'});
+      assert.ok(gResolve.headers.get('Set-Cookie'));
+    }
+
+    // 3. Unblocked visitor opens session normally, THEN gets blocked mid-session -> view returns 403 visitor_blocked and revokes session!
+    const createOk = await sessionCreatePost({
+      request: makePostRequest('/api/public/car/session/create', {
+        token: VALID_TOKEN,
+        visitorKey: UNBLOCKED_KEY,
+      }),
+      env: centralEnv,
+    });
+    assert.equal(createOk.status, 200);
+    const sOk = (await createOk.json()) as {sessionToken: string};
+
+    const viewBeforeBlock = await sessionViewPost({
+      request: makePostRequest('/api/public/car/session/view', {
+        sessionToken: sOk.sessionToken,
+        visitorKey: UNBLOCKED_KEY,
+      }),
+      env: centralEnv,
+    });
+    assert.equal(viewBeforeBlock.status, 200);
+
+    // Owner blocks this visitor after session creation
+    perCardBlocked.add(UNBLOCKED_KEY);
+    const viewAfterBlock = await sessionViewPost({
+      request: makePostRequest('/api/public/car/session/view', {
+        sessionToken: sOk.sessionToken,
+        visitorKey: UNBLOCKED_KEY,
+      }),
+      env: centralEnv,
+    });
+    assert.equal(viewAfterBlock.status, 403);
+    assert.deepEqual(await viewAfterBlock.json(), {status: 'visitor_blocked'});
+
+    // Replay is now revoked in isolate (410 session_expired, zero car data)
+    const replayAfterBlock = await sessionViewPost({
+      request: makePostRequest('/api/public/car/session/view', {
+        sessionToken: sOk.sessionToken,
+        visitorKey: UNBLOCKED_KEY,
+      }),
+      env: centralEnv,
+    });
+    assert.equal(replayAfterBlock.status, 410);
+
+    // 4. Transitional mode: cross-visitor cookie reuse rejected via vkh digest + block revokes cookie
+    const tCreate = await sessionCreatePost({
+      request: makePostRequest('/api/public/car/session/create', {
+        token: VALID_TOKEN,
+        visitorKey: 'FreshVisitorKey_ForTransitionalBlock_12345',
+      }),
+      env: transitionalEnv,
+    });
+    assert.equal(tCreate.status, 200);
+    const tCreated = (await tCreate.json()) as {sessionToken: string};
+    const tCookie = (tCreate.headers.get('Set-Cookie') || '').split(';')[0];
+
+    const stolenView = await sessionViewPost({
+      request: makePostRequest(
+        '/api/public/car/session/view',
+        {
+          sessionToken: tCreated.sessionToken,
+          visitorKey: 'DifferentVisitorKey_TryingReuse_1234567890',
+        },
+        {Cookie: tCookie}
+      ),
+      env: transitionalEnv,
+    });
+    assert.equal(stolenView.status, 410);
+    assert.deepEqual(await stolenView.json(), {status: 'session_expired'});
+
+    perCardBlocked.add('FreshVisitorKey_ForTransitionalBlock_12345');
+    const tBlockedView = await sessionViewPost({
+      request: makePostRequest(
+        '/api/public/car/session/view',
+        {
+          sessionToken: tCreated.sessionToken,
+          visitorKey: 'FreshVisitorKey_ForTransitionalBlock_12345',
+        },
+        {Cookie: tCookie}
+      ),
+      env: transitionalEnv,
+    });
+    assert.equal(tBlockedView.status, 403);
+    assert.deepEqual(await tBlockedView.json(), {status: 'visitor_blocked'});
+    assert.ok(tBlockedView.headers.get('Set-Cookie'));
+    assert.equal(cardHashB.length, 64);
+  } finally {
+    globalThis.fetch = originalFetch;
+    Date.now = originalDateNow;
+  }
+});
+
+test('blocked visitor UI copy, Edge Function block guards, and unblock-request proxy/limits mapping', async () => {
+  const {readFileSync} = await import('node:fs');
+
+  // 1. Exact required Arabic copy and lazy form guard in CarVisitorStates.tsx
+  const statesSrc = readFileSync('src/services/car/CarVisitorStates.tsx', 'utf8');
+  assert.ok(
+    statesSrc.includes(
+      'تم تقييد وصولك إلى هذا الكارت. تم حظر وصولك إلى بيانات هذه السيارة بسبب مخالفة معايير الاستخدام. إذا كنت ترى أن الحظر تم عن طريق الخطأ، يمكنك تقديم طلب مراجعة إلى إدارة QREZA.'
+    )
+  );
+  assert.ok(statesSrc.includes('تقديم طلب مراجعة الحظر'));
+  assert.ok(statesSrc.includes('const [isFormOpen, setIsFormOpen] = useState(false);'));
+  assert.ok(statesSrc.includes('{!isFormOpen ? ('));
+
+  // 2. Edge Function source guards verify fail-closed HMAC, global + per-card checks, and session revocation on block
+  const createEdgeSrc = readFileSync('supabase/functions/create-car-view-session/index.ts', 'utf8');
+  const getEdgeSrc = readFileSync('supabase/functions/get-car-view-session/index.ts', 'utf8');
+  for (const src of [createEdgeSrc, getEdgeSrc]) {
+    assert.ok(src.includes('VISITOR_HMAC_SECRET'));
+    assert.ok(src.includes('car_visitor_devices'));
+    assert.ok(src.includes('check_car_visitor_block'));
+    assert.ok(src.includes('visitor_blocked'));
+  }
+  assert.ok(getEdgeSrc.includes('invalidate_car_view_session'));
+
+  // 3. Unblock request proxy OPTIONS, validation, secret stripping, and DB rule outcome mapping
+  const preflightOk = await unblockOptions({
+    request: new Request(`${SAME_ORIGIN}/api/public/car/unblock-request`, {
+      method: 'OPTIONS',
+      headers: {Origin: SAME_ORIGIN},
+    }),
+    env: {},
+  });
+  assert.equal(preflightOk.status, 204);
+
+  const preflightBad = await unblockOptions({
+    request: new Request(`${SAME_ORIGIN}/api/public/car/unblock-request`, {
+      method: 'OPTIONS',
+      headers: {Origin: 'https://evil.example'},
+    }),
+    env: {},
+  });
+  assert.equal(preflightBad.status, 403);
+
+  const originalFetch = globalThis.fetch;
+  let mockUpstreamStatus = 200;
+  let mockUpstreamBody: Record<string, unknown> = {status: 'submitted'};
+  let capturedHeaders: Record<string, string> = {};
+  let capturedBody: Record<string, unknown> | null = null;
+
+  globalThis.fetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+    const h = new Headers(init?.headers);
+    capturedHeaders = {};
+    h.forEach((v, k) => {
+      capturedHeaders[k.toLowerCase()] = v;
+    });
+    capturedBody = JSON.parse(String(init?.body || '{}')) as Record<string, unknown>;
+    return new Response(JSON.stringify(mockUpstreamBody), {status: mockUpstreamStatus});
+  }) as typeof fetch;
+
+  const env: CfEnv = {
+    SUPABASE_URL: 'https://example.supabase.co',
+    SUPABASE_ANON_KEY: 'anon-key',
+  };
+
+  try {
+    // Rejects short reason & missing Turnstile before calling upstream
+    const shortRes = await unblockPost({
+      request: makePostRequest('/api/public/car/unblock-request', {
+        visitorKey: VALID_VISITOR_KEY,
+        token: VALID_TOKEN,
+        reason: 'قصير',
+        turnstileToken: 'cf-ok',
+      }),
+      env,
+    });
+    assert.equal(shortRes.status, 400);
+
+    const noTurnstile = await unblockPost({
+      request: makePostRequest('/api/public/car/unblock-request', {
+        visitorKey: VALID_VISITOR_KEY,
+        token: VALID_TOKEN,
+        reason: 'أعتقد أن الحظر تم عن طريق الخطأ وأرجو المراجعة.',
+        turnstileToken: '',
+      }),
+      env,
+    });
+    assert.equal(noTurnstile.status, 400);
+    assert.deepEqual(await noTurnstile.json(), {status: 'security_failed'});
+
+    // Valid submission strips forbidden fields and untrusted IP headers
+    const okRes = await unblockPost({
+      request: makePostRequest(
+        '/api/public/car/unblock-request',
+        {
+          visitorKey: VALID_VISITOR_KEY,
+          sessionToken: 'SessionToken_ForUnblockRequest_1234567890',
+          reason: 'أعتقد أن الحظر تم عن طريق الخطأ وأرجو المراجعة.',
+          turnstileToken: 'cf-ok',
+          ip: '203.0.113.9',
+          network_hash: 'a'.repeat(64),
+          visitor_device_id: 'spoofed-id',
+          block_id: 'spoofed-block-id',
+          visitor_code: 'QZ-00000000000000000000000000000000',
+        },
+        {'CF-Connecting-IP': '203.0.113.9'}
+      ),
+      env,
+    });
+    assert.equal(okRes.status, 200);
+    assert.deepEqual(await okRes.json(), {status: 'submitted'});
+    assert.equal(capturedHeaders['cf-connecting-ip'], undefined);
+    assert.ok(capturedBody);
+    const sent = capturedBody as Record<string, unknown>;
+    assert.equal(sent.ip, undefined);
+    assert.equal(sent.network_hash, undefined);
+    assert.equal(sent.visitor_device_id, undefined);
+    assert.equal(sent.block_id, undefined);
+    assert.equal(sent.visitor_code, undefined);
+    assert.match(String(sent.session_token_hash), /^[a-f0-9]{64}$/);
+
+    // Existing open request (new/reviewing) -> 409 already_open
+    mockUpstreamStatus = 409;
+    mockUpstreamBody = {status: 'already_open'};
+    const openRes = await unblockPost({
+      request: makePostRequest('/api/public/car/unblock-request', {
+        visitorKey: VALID_VISITOR_KEY,
+        token: VALID_TOKEN,
+        reason: 'طلب مراجعة إضافي أثناء وجود طلب مفتوح.',
+        turnstileToken: 'cf-ok',
+      }),
+      env,
+    });
+    assert.equal(openRes.status, 409);
+    assert.deepEqual(await openRes.json(), {status: 'already_open'});
+
+    // 3 requests per 30 days limit reached -> 429 limit_reached
+    mockUpstreamStatus = 429;
+    mockUpstreamBody = {status: 'limit_reached'};
+    const limitRes = await unblockPost({
+      request: makePostRequest('/api/public/car/unblock-request', {
+        visitorKey: VALID_VISITOR_KEY,
+        token: VALID_TOKEN,
+        reason: 'محاولة رابعة خلال ثلاثين يومًا للتحقق من الحد.',
+        turnstileToken: 'cf-ok',
+      }),
+      env,
+    });
+    assert.equal(limitRes.status, 429);
+    assert.deepEqual(await limitRes.json(), {status: 'limit_reached'});
+
+    // Client helper maps responses cleanly
+    mockUpstreamStatus = 200;
+    mockUpstreamBody = {status: 'submitted'};
+    const clientOut = await submitCarVisitorUnblockRequest({
+      sessionToken: 'SessionToken_ForUnblockRequest_1234567890',
+      visitorKey: VALID_VISITOR_KEY,
+      reason: 'أعتقد أن الحظر تم عن طريق الخطأ وأرجو المراجعة.',
+      turnstileToken: 'cf-ok',
+    });
+    assert.deepEqual(clientOut, {status: 'submitted'});
   } finally {
     globalThis.fetch = originalFetch;
   }
