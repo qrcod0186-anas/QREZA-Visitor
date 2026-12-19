@@ -198,8 +198,18 @@ Deno.serve(async (req: Request) => {
       return json({ status: "security_failed" }, 400);
     }
     if (
-      (!sessionTokenHash || !HASH_REGEX.test(sessionTokenHash)) &&
-      (!cardTokenHash || !HASH_REGEX.test(cardTokenHash))
+      payload.session_token_hash !== undefined &&
+      payload.session_token_hash !== null &&
+      (typeof payload.session_token_hash !== "string" ||
+        (sessionTokenHash.length > 0 && !HASH_REGEX.test(sessionTokenHash)))
+    ) {
+      return json({ status: "invalid_request" }, 400);
+    }
+    if (
+      payload.card_token_hash !== undefined &&
+      payload.card_token_hash !== null &&
+      (typeof payload.card_token_hash !== "string" ||
+        (cardTokenHash.length > 0 && !HASH_REGEX.test(cardTokenHash)))
     ) {
       return json({ status: "invalid_request" }, 400);
     }
@@ -262,7 +272,8 @@ Deno.serve(async (req: Request) => {
         }
         cardId = typeof cardRow?.id === "string" && cardRow.id.length > 0 ? cardRow.id : null;
       }
-    } else if (cardTokenHash && HASH_REGEX.test(cardTokenHash)) {
+    }
+    if (!cardId && cardTokenHash && HASH_REGEX.test(cardTokenHash)) {
       const { data: cardRow, error: cardErr } = await db
         .from("qr_cards")
         .select("id")

@@ -158,16 +158,13 @@ export async function onRequestPost(context: CfPagesContext): Promise<Response> 
       return jsonResponse({status: 'invalid_request'}, 400, headers, traceId);
     }
     sessionTokenHash = await sha256Hex(sessionToken);
-  } else if (rawToken) {
+  }
+  if (rawToken) {
     const computed = await hashQrCardTokenHex(rawToken);
     if (!computed) {
       return jsonResponse({status: 'invalid_request'}, 400, headers, traceId);
     }
     cardTokenHash = computed;
-  }
-
-  if (!sessionTokenHash && !cardTokenHash) {
-    return jsonResponse({status: 'invalid_request'}, 400, headers, traceId);
   }
 
   const upstreamUrl =

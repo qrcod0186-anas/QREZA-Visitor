@@ -380,9 +380,6 @@ export async function submitCarVisitorUnblockRequest(params: {
 
   const hasSession = Boolean(params.sessionToken && params.sessionToken.trim());
   const hasToken = Boolean(params.token && params.token.trim());
-  if (!hasSession && !hasToken) {
-    return {status: 'invalid_request'};
-  }
 
   try {
     const resolvedVisitorKey = params.visitorKey ?? getOrCreateVisitorKey();
@@ -394,7 +391,7 @@ export async function submitCarVisitorUnblockRequest(params: {
         reason: trimmedReason,
         turnstileToken: params.turnstileToken.trim(),
         ...(hasSession ? {sessionToken: params.sessionToken!.trim()} : {}),
-        ...(!hasSession && hasToken ? {token: params.token!.trim()} : {}),
+        ...(hasToken ? {token: params.token!.trim()} : {}),
       }),
       credentials: 'same-origin',
       referrerPolicy: 'no-referrer',

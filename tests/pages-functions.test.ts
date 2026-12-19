@@ -3212,3 +3212,349 @@ test('LOCAL SIMULATION: migration verify_car_view_session preserves 9 confirmed 
   assert.deepEqual(reapply.body, {status: 'submitted', request_id: 'unblock-req-uuid-1'});
 });
 
+test('LOCAL SIMULATION: blocked visitor can submit unblock request with revoked/expired/missing session, dual-token forwarding, and double-submit guard', async () => {
+  const {readFileSync} = await import('node:fs');
+  const {createHmac} = await import('node:crypto');
+
+  // Static safety check on UI component: synchronous double-submit guard & zero vehicle data props
+  const uiSrc = readFileSync('src/services/car/CarVisitorStates.tsx', 'utf8');
+  assert.ok(uiSrc.includes('isSubmittingRef.current'));
+  assert.equal(uiSrc.includes('plateHint'), false);
+  assert.equal(uiSrc.includes('phoneE164'), false);
+  assert.equal(uiSrc.includes('ownerDisplayName'), false);
+
+  // 1. Client helper + Cloudflare Pages API forward BOTH session_token_hash and card_token_hash,
+  //    allow omitting both for global-block appeal, and reject malformed hashes.
+  const originalFetch = globalThis.fetch;
+  let capturedUpstreamBodies: Array<Record<string, unknown>> = [];
+  const env = {
+    SUPABASE_URL: 'https://example.supabase.co',
+    SUPABASE_ANON_KEY: 'anon-key',
+    ALLOWED_ORIGINS: 'https://qreza.pages.dev',
+  };
+  const makeReq = (body: Record<string, unknown>) =>
+    new Request('https://qreza.pages.dev/api/public/car/unblock-request', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Origin: 'https://qreza.pages.dev',
+      },
+      body: JSON.stringify(body),
+    });
+
+  try {
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.startsWith('/api/public/car/unblock-request')) {
+        return unblockPost({
+          request: new Request(`https://qreza.pages.dev${url}`, {
+            method: init?.method ?? 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Origin: 'https://qreza.pages.dev',
+            },
+            body: init?.body,
+          }),
+          env,
+        });
+      }
+      capturedUpstreamBodies.push(JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>);
+      return new Response(JSON.stringify({status: 'submitted'}), {status: 200});
+    }) as typeof fetch;
+
+    // Client sends BOTH sessionToken and token -> upstream receives BOTH hashes
+    const bothRes = await submitCarVisitorUnblockRequest({
+      sessionToken: 'SessionTok_DualForward_1234567890abcdef',
+      token: VALID_TOKEN,
+      visitorKey: VALID_VISITOR_KEY,
+      reason: 'أعتقد أن الحظر تم عن طريق الخطأ وأرجو المراجعة.',
+      turnstileToken: 'cf-ok',
+    });
+    assert.deepEqual(bothRes, {status: 'submitted'});
+    const bothSent = capturedUpstreamBodies[0];
+    assert.ok(bothSent);
+    assert.match(String(bothSent.session_token_hash), /^[a-f0-9]{64}$/);
+    assert.match(String(bothSent.card_token_hash), /^[a-f0-9]{64}$/);
+
+    // Client omits BOTH sessionToken and token (global-block appeal) -> forwarded cleanly
+    capturedUpstreamBodies = [];
+    const globalOnlyClientRes = await submitCarVisitorUnblockRequest({
+      visitorKey: VALID_VISITOR_KEY,
+      reason: 'حسابي محظور بشكل عام وأرجو مراجعة الحظر.',
+      turnstileToken: 'cf-ok',
+    });
+    assert.deepEqual(globalOnlyClientRes, {status: 'submitted'});
+    const globalOnlySent = capturedUpstreamBodies[0];
+    assert.ok(globalOnlySent);
+    assert.equal(globalOnlySent.session_token_hash, undefined);
+    assert.equal(globalOnlySent.card_token_hash, undefined);
+
+    // Malformed sessionToken or token is still rejected with 400
+    const badSess = await unblockPost({
+      request: makeReq({
+        visitorKey: VALID_VISITOR_KEY,
+        sessionToken: 'bad',
+        reason: 'أعتقد أن الحظر تم عن طريق الخطأ وأرجو المراجعة.',
+        turnstileToken: 'cf-ok',
+      }),
+      env,
+    });
+    assert.equal(badSess.status, 400);
+    const badTok = await unblockPost({
+      request: makeReq({
+        visitorKey: VALID_VISITOR_KEY,
+        token: 'x',
+        reason: 'أعتقد أن الحظر تم عن طريق الخطأ وأرجو المراجعة.',
+        turnstileToken: 'cf-ok',
+      }),
+      env,
+    });
+    assert.equal(badTok.status, 400);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+
+  // 2. Edge function scenarios: revoked session, expired session, no session (QR hash only),
+  //    no session & no QR hash (global block only vs card-only block), purged session fallback,
+  //    cross-visitor session still returns 403 even when card_token_hash is also provided.
+  const hmacSecret = 'local-test-hmac-secret-0123456789';
+  const visitorKeyA = 'VisitorKeyA_UnblockExtra_1234567890abcdef';
+  const hashA = createHmac('sha256', hmacSecret).update(visitorKeyA).digest('hex');
+  const sessionHash = await sha256Hex('SessionTok_UnblockExtra_1234567890abcdef');
+  const cardHash = (await hashQrCardTokenHex(VALID_TOKEN))!;
+
+  type SessionRow = {
+    card_id: string | null;
+    card_token_hash: string | null;
+    visitor_device_id: string | null;
+    status: string;
+    expires_at: string;
+  };
+
+  const runEdge = async (opts: {
+    body: Record<string, unknown>;
+    sessionRow?: SessionRow | null;
+    qrCards?: Record<string, {id: string}>;
+    globalBlocks?: Array<{id: string; visitor_device_id: string; status: string}>;
+    cardBlocks?: Array<{id: string; card_id: string; visitor_device_id: string; status: string}>;
+  }) => {
+    const rpcCalls: Array<{name: string; args: Record<string, unknown>}> = [];
+    const mockDb = {
+      from(table: string) {
+        const filters: Record<string, string> = {};
+        const builder = {
+          select() {
+            return builder;
+          },
+          eq(col: string, val: string) {
+            filters[col] = val;
+            return builder;
+          },
+          limit() {
+            return builder;
+          },
+          async maybeSingle() {
+            if (table === 'car_visitor_devices') {
+              return {
+                data: filters.visitor_key_hash === hashA ? {id: 'dev-a', status: 'active'} : null,
+                error: null,
+              };
+            }
+            if (table === 'car_view_sessions') {
+              return {data: opts.sessionRow ?? null, error: null};
+            }
+            if (table === 'qr_cards') {
+              return {data: opts.qrCards?.[filters.qr_token_hash] ?? null, error: null};
+            }
+            if (table === 'car_global_blocked_visitors') {
+              const hit = (opts.globalBlocks ?? []).find(
+                (r) => r.visitor_device_id === filters.visitor_device_id && r.status === filters.status
+              );
+              return {data: hit ?? null, error: null};
+            }
+            if (table === 'car_card_blocked_visitors') {
+              const hit = (opts.cardBlocks ?? []).find(
+                (r) =>
+                  r.card_id === filters.card_id &&
+                  r.visitor_device_id === filters.visitor_device_id &&
+                  r.status === filters.status
+              );
+              return {data: hit ?? null, error: null};
+            }
+            return {data: null, error: null};
+          },
+        };
+        return builder;
+      },
+      async rpc(name: string, args: Record<string, unknown>) {
+        rpcCalls.push({name, args});
+        return {data: 'unblock-req-uuid-2', error: null};
+      },
+    };
+
+    const handler = await loadEdgeFunctionHandler(
+      'supabase/functions/submit-car-visitor-unblock-request/index.ts',
+      {
+        env: {
+          SUPABASE_URL: 'https://example.supabase.co',
+          SUPABASE_SERVICE_ROLE_KEY: 'service-key',
+          TURNSTILE_SECRET_KEY: 'turnstile-secret',
+          VISITOR_HMAC_SECRET: hmacSecret,
+        },
+        createClient: () => mockDb,
+        fetch: (async () =>
+          new Response(JSON.stringify({success: true, hostname: 'qreza.pages.dev'}), {
+            status: 200,
+          })) as typeof fetch,
+      }
+    );
+
+    const res = await handler(
+      new Request('https://example.supabase.co/functions/v1/submit-car-visitor-unblock-request', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json', Origin: 'https://qreza.pages.dev'},
+        body: JSON.stringify(opts.body),
+      })
+    );
+    return {res, body: (await res.json()) as Record<string, unknown>, rpcCalls};
+  };
+
+  const baseReason = 'أعتقد أن الحظر تم عن طريق الخطأ وأرجو المراجعة.';
+  const cardBlocks = [{id: 'cblk-1', card_id: 'card-1', visitor_device_id: 'dev-a', status: 'active'}];
+  const globalBlocks = [{id: 'gblk-1', visitor_device_id: 'dev-a', status: 'active'}];
+
+  // A. Revoked/cancelled session belonging to the visitor -> 200 submitted
+  const revokedRes = await runEdge({
+    body: {
+      visitor_key: visitorKeyA,
+      session_token_hash: sessionHash,
+      reason: baseReason,
+      turnstile_token: 'ok',
+    },
+    sessionRow: {
+      card_id: 'card-1',
+      card_token_hash: cardHash,
+      visitor_device_id: 'dev-a',
+      status: 'revoked',
+      expires_at: '2020-01-01T00:00:00.000Z',
+    },
+    cardBlocks,
+  });
+  assert.equal(revokedRes.res.status, 200);
+  assert.equal(revokedRes.rpcCalls[0]?.args.p_card_block_id, 'cblk-1');
+
+  // B. Expired session belonging to the visitor -> 200 submitted
+  const expiredRes = await runEdge({
+    body: {
+      visitor_key: visitorKeyA,
+      session_token_hash: sessionHash,
+      reason: baseReason,
+      turnstile_token: 'ok',
+    },
+    sessionRow: {
+      card_id: 'card-1',
+      card_token_hash: cardHash,
+      visitor_device_id: 'dev-a',
+      status: 'expired',
+      expires_at: '2020-01-01T00:00:00.000Z',
+    },
+    cardBlocks,
+  });
+  assert.equal(expiredRes.res.status, 200);
+  assert.equal(expiredRes.rpcCalls[0]?.args.p_card_block_id, 'cblk-1');
+
+  // C. NO session at all (card_token_hash only from /q/:token) -> 200 submitted
+  const qrOnlyRes = await runEdge({
+    body: {
+      visitor_key: visitorKeyA,
+      card_token_hash: cardHash,
+      reason: baseReason,
+      turnstile_token: 'ok',
+    },
+    sessionRow: null,
+    qrCards: {[cardHash]: {id: 'card-1'}},
+    cardBlocks,
+  });
+  assert.equal(qrOnlyRes.res.status, 200);
+  assert.equal(qrOnlyRes.rpcCalls[0]?.args.p_card_block_id, 'cblk-1');
+
+  // D. Purged/missing session row WITH card_token_hash fallback -> 200 submitted
+  const fallbackRes = await runEdge({
+    body: {
+      visitor_key: visitorKeyA,
+      session_token_hash: sessionHash,
+      card_token_hash: cardHash,
+      reason: baseReason,
+      turnstile_token: 'ok',
+    },
+    sessionRow: null,
+    qrCards: {[cardHash]: {id: 'card-1'}},
+    cardBlocks,
+  });
+  assert.equal(fallbackRes.res.status, 200);
+  assert.equal(fallbackRes.rpcCalls[0]?.args.p_card_block_id, 'cblk-1');
+
+  // E. Cross-visitor session WITH card_token_hash -> MUST STILL return 403 and NOT fall back
+  const crossFallback = await runEdge({
+    body: {
+      visitor_key: visitorKeyA,
+      session_token_hash: sessionHash,
+      card_token_hash: cardHash,
+      reason: baseReason,
+      turnstile_token: 'ok',
+    },
+    sessionRow: {
+      card_id: 'card-1',
+      card_token_hash: cardHash,
+      visitor_device_id: 'dev-other',
+      status: 'revoked',
+      expires_at: '2020-01-01T00:00:00.000Z',
+    },
+    qrCards: {[cardHash]: {id: 'card-1'}},
+    cardBlocks,
+  });
+  assert.equal(crossFallback.res.status, 403);
+  assert.equal(crossFallback.rpcCalls.length, 0);
+
+  // F. Global block with NO session and NO card_token_hash -> 200 submitted with p_global_block_id
+  const globalNoContext = await runEdge({
+    body: {
+      visitor_key: visitorKeyA,
+      reason: baseReason,
+      turnstile_token: 'ok',
+    },
+    globalBlocks,
+  });
+  assert.equal(globalNoContext.res.status, 200);
+  assert.equal(globalNoContext.rpcCalls[0]?.args.p_global_block_id, 'gblk-1');
+  assert.equal(globalNoContext.rpcCalls[0]?.args.p_card_block_id, null);
+
+  // G. Card-only block with NO session and NO card_token_hash -> 400 not_blocked, RPC not called
+  const cardNoContext = await runEdge({
+    body: {
+      visitor_key: visitorKeyA,
+      reason: baseReason,
+      turnstile_token: 'ok',
+    },
+    cardBlocks,
+  });
+  assert.equal(cardNoContext.res.status, 400);
+  assert.deepEqual(cardNoContext.body, {status: 'not_blocked'});
+  assert.equal(cardNoContext.rpcCalls.length, 0);
+
+  // H. Malformed session_token_hash / card_token_hash -> 400 invalid_request, RPC not called
+  const badHashEdge = await runEdge({
+    body: {
+      visitor_key: visitorKeyA,
+      session_token_hash: 'not-a-hex-hash',
+      reason: baseReason,
+      turnstile_token: 'ok',
+    },
+    globalBlocks,
+  });
+  assert.equal(badHashEdge.res.status, 400);
+  assert.deepEqual(badHashEdge.body, {status: 'invalid_request'});
+  assert.equal(badHashEdge.rpcCalls.length, 0);
+});
+
+

@@ -11,7 +11,7 @@ import {
   Send,
   ShieldAlert,
 } from 'lucide-react';
-import {useId, useState} from 'react';
+import {useId, useRef, useState} from 'react';
 import {TurnstileWidget} from '../../components/TurnstileWidget';
 import {submitCarVisitorUnblockRequest} from '../../lib/carServiceApi';
 import {getOrCreateVisitorKey} from '../../lib/visitorIdentity';
@@ -78,6 +78,7 @@ function VisitorUnblockReviewSection({
   const [turnstileToken, setTurnstileToken] = useState<string | null>(null);
   const [turnstileResetNonce, setTurnstileResetNonce] = useState(0);
   const reasonId = useId();
+  const isSubmittingRef = useRef(false);
 
   const handleOpenForm = () => {
     setIsFormOpen(true);
@@ -87,7 +88,7 @@ function VisitorUnblockReviewSection({
 
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
-    if (isSubmitting) {
+    if (isSubmitting || isSubmittingRef.current) {
       return;
     }
 
@@ -109,6 +110,7 @@ function VisitorUnblockReviewSection({
       return;
     }
 
+    isSubmittingRef.current = true;
     setValidationError(null);
     setIsSubmitting(true);
     setOutcome(null);
@@ -132,6 +134,7 @@ function VisitorUnblockReviewSection({
       setTurnstileToken(null);
       setTurnstileResetNonce((n) => n + 1);
     } finally {
+      isSubmittingRef.current = false;
       setIsSubmitting(false);
     }
   };
