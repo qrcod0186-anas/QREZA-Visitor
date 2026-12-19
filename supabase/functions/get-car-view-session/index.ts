@@ -65,15 +65,8 @@ function sanitizeCarAlertOptions(raw: unknown): CarAlertOption[] {
 //   - public.car_card_alert_type_preferences: card_id, alert_type_key, is_enabled
 async function fetchAllowedCardAlertTypes(
   admin: ReturnType<typeof createClient>,
-  cardId: string | null,
-  cardPayload: Record<string, unknown>
+  cardId: string | null
 ): Promise<{ alertTypes: CarAlertOption[]; alertTypesError: boolean }> {
-  if (Array.isArray(cardPayload.alertTypes)) {
-    return {
-      alertTypes: sanitizeCarAlertOptions(cardPayload.alertTypes),
-      alertTypesError: false,
-    };
-  }
   if (!cardId) {
     return { alertTypes: [], alertTypesError: true };
   }
@@ -438,8 +431,7 @@ Deno.serve(async (req: Request) => {
     // 3. Fetch ONLY active alert types allowed by the card owner (never cached/shared across cards)
     const { alertTypes, alertTypesError } = await fetchAllowedCardAlertTypes(
       admin,
-      cardId,
-      cardPayload
+      cardId
     );
 
     return jsonResponse(

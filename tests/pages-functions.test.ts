@@ -3633,6 +3633,9 @@ test('LOCAL SIMULATION: dynamic car alert types catalog & card preferences end-t
     prefs: PrefRow[];
     sessionValid?: boolean;
     catalogError?: boolean;
+    typesError?: boolean;
+    prefsError?: boolean;
+    upstreamAlertTypes?: unknown;
     globalBlocked?: boolean;
     cardBlocked?: boolean;
   }) => {
@@ -3643,7 +3646,10 @@ test('LOCAL SIMULATION: dynamic car alert types catalog & card preferences end-t
         const filters: Record<string, unknown> = {};
         let orderCol: string | null = null;
         const resolveRows = () => {
-          if (opts.catalogError && (table === 'car_alert_types' || table === 'car_card_alert_type_preferences')) {
+          if (
+            (table === 'car_alert_types' && (opts.catalogError || opts.typesError)) ||
+            (table === 'car_card_alert_type_preferences' && (opts.catalogError || opts.prefsError))
+          ) {
             return {data: null, error: {message: 'db_error'}};
           }
           if (table === 'car_alert_types') {
@@ -3745,6 +3751,9 @@ test('LOCAL SIMULATION: dynamic car alert types catalog & card preferences end-t
               ownerDisplayName: 'أنس',
               vehicle: {label: 'كامري', color: 'أبيض', plateHint: '1234'},
               contact: {phoneAllowed: false, phoneE164: null},
+              ...(opts.upstreamAlertTypes !== undefined
+                ? {alertTypes: opts.upstreamAlertTypes}
+                : {}),
             }),
             {status: 200}
           )) as typeof fetch,
@@ -3850,6 +3859,48 @@ test('LOCAL SIMULATION: dynamic car alert types catalog & card preferences end-t
   assert.equal(catalogFail.result.status, 'valid');
   assert.equal(catalogFail.result.alertTypesError, true);
   assert.deepEqual(catalogFail.result.alertTypes, []);
+
+  // car_alert_types failure alone -> alertTypes: [], alertTypesError: true (even if cardPayload has alertTypes)
+  const typesQueryFail = await runSessionView({
+    catalog: baseCatalog,
+    prefs: baseCatalog.map((t) => ({card_id: 'card-dyn-1', alert_type_key: t.alert_type_key, is_enabled: true})),
+    typesError: true,
+    upstreamAlertTypes: [{value: 'spoofed_from_upstream', label: 'وهمي', helper: 'يجب تجاهله'}],
+  });
+  assert.equal(typesQueryFail.result.status, 'valid');
+  assert.equal(typesQueryFail.result.alertTypesError, true);
+  assert.deepEqual(typesQueryFail.result.alertTypes, []);
+
+  // car_card_alert_type_preferences failure alone -> alertTypes: [], alertTypesError: true (even if cardPayload has alertTypes)
+  const prefsQueryFail = await runSessionView({
+    catalog: baseCatalog,
+    prefs: baseCatalog.map((t) => ({card_id: 'card-dyn-1', alert_type_key: t.alert_type_key, is_enabled: true})),
+    prefsError: true,
+    upstreamAlertTypes: [{value: 'spoofed_from_upstream', label: 'وهمي', helper: 'يجب تجاهله'}],
+  });
+  assert.equal(prefsQueryFail.result.status, 'valid');
+  assert.equal(prefsQueryFail.result.alertTypesError, true);
+  assert.deepEqual(prefsQueryFail.result.alertTypes, []);
+
+  // Presence of alertTypes inside cardPayload has NO effect on DB-authoritative result
+  const ignoreUpstreamAlertTypes = await runSessionView({
+    catalog: baseCatalog,
+    prefs: baseCatalog.map((t) => ({
+      card_id: 'card-dyn-1',
+      alert_type_key: t.alert_type_key,
+      is_enabled: t.alert_type_key === 'blocking_road' || t.alert_type_key === 'other',
+    })),
+    upstreamAlertTypes: [
+      {value: 'spoofed_from_upstream', label: 'تنبيه مزور', helper: 'لا يجب أن يظهر'},
+      {value: 'lights_on', label: 'الأضواء مضاءة', helper: 'مرفوض من التفضيلات'},
+    ],
+  });
+  assert.equal(ignoreUpstreamAlertTypes.result.status, 'valid');
+  assert.equal(ignoreUpstreamAlertTypes.result.alertTypesError, false);
+  assert.deepEqual(
+    ignoreUpstreamAlertTypes.result.alertTypes?.map((o) => o.value),
+    ['blocking_road', 'other']
+  );
 
   // Scenario 8a: Expired session -> 410 session_expired, alert catalog tables NEVER queried
   const expiredView = await runSessionView({
