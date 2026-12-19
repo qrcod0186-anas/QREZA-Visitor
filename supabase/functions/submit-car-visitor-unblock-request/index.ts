@@ -256,21 +256,27 @@ Deno.serve(async (req: Request) => {
       ) {
         return json({ status: "not_blocked" }, 403);
       }
-      if (typeof sessionRow?.card_id === "string" && sessionRow.card_id.length > 0) {
-        cardId = sessionRow.card_id;
-      } else if (
-        typeof sessionRow?.card_token_hash === "string" &&
-        HASH_REGEX.test(sessionRow.card_token_hash)
-      ) {
-        const { data: cardRow, error: cardErr } = await db
-          .from("qr_cards")
-          .select("id")
-          .eq("qr_token_hash", sessionRow.card_token_hash)
-          .maybeSingle();
-        if (cardErr) {
-          return json({ status: "server_unavailable" }, 503);
+
+      // A session without a bound visitor identity is legacy/untrusted context.
+      // Never use its card_id or card_token_hash to resolve a card-specific block.
+      // A separately supplied QR token is resolved below and remains scoped to visitorRow.id.
+      if (sessionRow?.visitor_device_id === visitorRow.id) {
+        if (typeof sessionRow.card_id === "string" && sessionRow.card_id.length > 0) {
+          cardId = sessionRow.card_id;
+        } else if (
+          typeof sessionRow.card_token_hash === "string" &&
+          HASH_REGEX.test(sessionRow.card_token_hash)
+        ) {
+          const { data: cardRow, error: cardErr } = await db
+            .from("qr_cards")
+            .select("id")
+            .eq("qr_token_hash", sessionRow.card_token_hash)
+            .maybeSingle();
+          if (cardErr) {
+            return json({ status: "server_unavailable" }, 503);
+          }
+          cardId = typeof cardRow?.id === "string" && cardRow.id.length > 0 ? cardRow.id : null;
         }
-        cardId = typeof cardRow?.id === "string" && cardRow.id.length > 0 ? cardRow.id : null;
       }
     }
     if (!cardId && cardTokenHash && HASH_REGEX.test(cardTokenHash)) {
