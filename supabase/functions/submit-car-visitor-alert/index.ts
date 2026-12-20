@@ -1,7 +1,7 @@
 import { createClient } from "npm:@supabase/supabase-js@2";
 const H={"Access-Control-Allow-Origin":"https://qreza.pages.dev","Access-Control-Allow-Headers":"content-type","Access-Control-Allow-Methods":"POST, OPTIONS","Vary":"Origin","Content-Type":"application/json","Cache-Control":"no-store, no-cache, must-revalidate, private","Referrer-Policy":"no-referrer","X-Content-Type-Options":"nosniff"};
 const HASH=/^[a-f0-9]{64}$/;
-const ALERTS:Record<string,string>={blocking_road:"السيارة تعيق الطريق",lights_on:"أنوار السيارة تعمل",doors_open:"أبواب السيارة مفتوحة",vehicle_damaged:"السيارة تعرضت للضرر",other:"تنبيه آخر بخصوص السيارة"};
+const ALERT_TYPE_KEY=/^[a-z][a-z0-9_]{1,63}$/;
 function json(body:unknown,status=200){return new Response(JSON.stringify(body),{status,headers:H});}
 const ALERT_ID_UNIQUE_INDEX="owner_notifications_alert_id_uidx";
 function isAlertIdDuplicateError(err:unknown):boolean{
@@ -66,7 +66,7 @@ Deno.serve(async(req:Request)=>{
   const alertType=typeof p.alert_type==="string"?p.alert_type:"";
   const details=typeof p.custom_details==="string"?p.custom_details.trim():null;
   const turnstile=typeof p.turnstile_token==="string"?p.turnstile_token:"";
-  if(!HASH.test(sessionHash)||visitorKey.length<32||visitorKey.length>256||!Object.hasOwn(ALERTS,alertType)||!turnstile)return json({error:"session_expired"},410);
+  if(!HASH.test(sessionHash)||visitorKey.length<32||visitorKey.length>256||!ALERT_TYPE_KEY.test(alertType)||!turnstile)return json({error:"session_expired"},410);
   if(alertType==="other"&&(!details||details.length<3||details.length>1000))return json({error:"other_details_required"},400);
   if(alertType!=="other"&&details)return json({error:"unexpected_custom_details"},400);
   const db=createClient(u,key,{auth:{persistSession:false,autoRefreshToken:false}});
@@ -77,6 +77,14 @@ Deno.serve(async(req:Request)=>{
   const {data:card,error:cardErr}=await db.from("qr_cards").select("id,status,services!inner(service_code)").eq("qr_token_hash",session.card_token_hash).eq("status","active").eq("services.service_code","car").maybeSingle();
   if(cardErr)return json({error:"card_lookup_failed"},503);
   if(!card||card.id!==session.card_id)return json({error:"card_unavailable"},404);
+  // Alert types are managed centrally. A visitor may submit only a type that is
+  // active in the catalog and explicitly enabled by this card's owner.
+  const {data:alertTypeRow,error:alertTypeErr}=await db.from("car_alert_types").select("alert_type_key,title_ar,is_active").eq("alert_type_key",alertType).eq("is_active",true).maybeSingle();
+  if(alertTypeErr)return json({error:"alert_type_lookup_failed"},503);
+  if(!alertTypeRow)return json({error:"alert_type_unavailable"},400);
+  const {data:cardPreference,error:preferenceErr}=await db.from("car_card_alert_type_preferences").select("is_enabled").eq("card_id",card.id).eq("alert_type_key",alertType).maybeSingle();
+  if(preferenceErr)return json({error:"alert_preference_lookup_failed"},503);
+  if(!cardPreference||cardPreference.is_enabled!==true)return json({error:"alert_type_not_allowed_for_card"},403);
   const activationResult=await db.from("card_activations").select("user_id").eq("card_id",card.id).is("deactivated_at",null).maybeSingle();
   if(activationResult.error||!activationResult.data)return json({error:"card_owner_unavailable"},404);
   const trustedIp=getTrustedServerIp(req);
@@ -102,7 +110,7 @@ Deno.serve(async(req:Request)=>{
   if(preferencesErr)return json({error:"alert_saved_notification_pending",alert_id:alert.id},202);
   const shouldNotify=preferences?.notify_on_visitor_alert??true;
   if(!shouldNotify)return json({success:true,alert_id:alert.id},201);
-  const bodyText=alertType==="other"?details!:ALERTS[alertType];
+  const bodyText=alertType==="other"?details!:alertTypeRow.title_ar;
   const {error:notifyErr}=await db.from("owner_notifications").insert({owner_user_id:activationResult.data.user_id,card_id:card.id,alert_id:alert.id,notification_type:"car_visitor_alert",title:"تنبيه جديد بخصوص سيارتك",body:bodyText});
   if(notifyErr){
    if(isAlertIdDuplicateError(notifyErr))return json({success:true,alert_id:alert.id},201);
