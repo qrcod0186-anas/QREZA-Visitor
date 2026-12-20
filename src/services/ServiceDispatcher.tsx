@@ -1,6 +1,8 @@
+import {VisitorNotFoundPage} from '../components/VisitorHomePage';
 import type {ServiceCode} from '../types/visitor';
 import {CarVisitorPage} from './car/CarVisitorPage';
 import {QrSessionLauncher} from './car/QrSessionLauncher';
+import {PersonalCardPage} from './personal/PersonalCardPage';
 
 type ServiceDispatcherProps =
   | {
@@ -19,30 +21,58 @@ type ServiceDispatcherProps =
 
 /**
  * Modular entry point for QREZA public visitor services.
- * Handles printed QR launch (/q/:token) -> temporary view session (/v/:sessionToken).
+ * Service routing must only come from a server/database-verified serviceCode,
+ * never from URL query parameters.
  */
 export function ServiceDispatcher(props: ServiceDispatcherProps) {
-  const serviceCode = props.serviceCode ?? 'car';
-
-  switch (serviceCode) {
-    case 'car':
-    default:
-      if (props.mode === 'qr') {
-        return (
-          <QrSessionLauncher
-            key={props.token}
-            token={props.token}
-            onSessionCreated={props.onSessionCreated}
-            onNavigateHome={props.onNavigateHome}
-          />
-        );
-      }
+  if (props.serviceCode === 'personal') {
+    if (props.mode === 'qr') {
       return (
-        <CarVisitorPage
-          key={props.sessionToken}
-          sessionToken={props.sessionToken}
+        <PersonalCardPage
+          key={props.token}
+          token={props.token}
           onNavigateHome={props.onNavigateHome}
         />
       );
+    }
+
+    // Personal cards never share car_view_sessions; fail closed if misrouted.
+    return (
+      <PersonalCardPage
+        key={props.sessionToken}
+        token=""
+        initialStatus="invalid_or_not_found"
+        onNavigateHome={props.onNavigateHome}
+      />
+    );
   }
+
+  if (props.serviceCode !== undefined && props.serviceCode !== 'car') {
+    return (
+      <VisitorNotFoundPage
+        onReturnHome={() => props.onNavigateHome?.()}
+      />
+    );
+  }
+
+  // Unresolved QR routes enter the existing server-backed car launcher, which
+  // strictly verifies services.service_code = 'car' on the server.
+  if (props.mode === 'qr') {
+    return (
+      <QrSessionLauncher
+        key={props.token}
+        token={props.token}
+        onSessionCreated={props.onSessionCreated}
+        onNavigateHome={props.onNavigateHome}
+      />
+    );
+  }
+
+  return (
+    <CarVisitorPage
+      key={props.sessionToken}
+      sessionToken={props.sessionToken}
+      onNavigateHome={props.onNavigateHome}
+    />
+  );
 }

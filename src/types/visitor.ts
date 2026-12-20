@@ -1,4 +1,4 @@
-export type ServiceCode = 'car';
+export type ServiceCode = 'car' | 'personal';
 
 export type CarAlertType = string;
 

@@ -55,6 +55,15 @@ import {
   VISITOR_KEY_REGEX,
   VISITOR_KEY_STORAGE_KEY,
 } from '../src/lib/visitorIdentity';
+import {resolvePersonalCardByToken} from '../src/services/personal/personalCardApi';
+import {
+  buildPersonalCardVCard,
+  canExportPersonalVCard,
+  hasAnyVisiblePersonalContent,
+  isPublicFieldVisible,
+  parseServerServiceCode,
+  sanitizePersonalCardPublicProfile,
+} from '../src/services/personal/personalCardPrivacy';
 
 const VALID_TOKEN =
   'a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90';
@@ -4897,7 +4906,223 @@ test('LOCAL SIMULATION: get-car-visitor-page reads car_vehicle_profiles exclusiv
   }
 });
 
+test('personal card: service code parsing accepts only server car/personal and routeMatcher never extracts query serviceCode', () => {
+  assert.equal(parseServerServiceCode('car'), 'car');
+  assert.equal(parseServerServiceCode('CAR'), 'car');
+  assert.equal(parseServerServiceCode(' personal '), 'personal');
+  assert.equal(parseServerServiceCode('PERSONAL'), 'personal');
 
+  for (const invalid of ['', '   ', 'admin', 'business', 'personal?x=1', null, undefined, 123, {}]) {
+    assert.equal(parseServerServiceCode(invalid), null);
+  }
 
+  const qrRoute = matchVisitorRoute(`/q/${VALID_TOKEN}`);
+  assert.deepEqual(qrRoute, {kind: 'qr', token: VALID_TOKEN});
+  assert.equal('serviceCode' in qrRoute, false);
 
+  const viewRoute = matchVisitorRoute('/v/TempSession_1234567890');
+  assert.deepEqual(viewRoute, {kind: 'view_session', sessionToken: 'TempSession_1234567890'});
+  assert.equal('serviceCode' in viewRoute, false);
 
+  // Even if a query string were passed directly, routeMatcher never emits a serviceCode override
+  const withQuery = matchVisitorRoute(`/q/${VALID_TOKEN}?service=personal`);
+  assert.equal('serviceCode' in withQuery, false);
+});
+
+test('personal card: public_visibility strictly enforces === true, {} hides all fields, and internal columns are stripped', () => {
+  const rawRow = {
+    card_id: 'internal-card-uuid-secret',
+    owner_user_id: 'internal-owner-uuid-secret',
+    extra_private_note: 'DO_NOT_EXPOSE',
+    honorific: 'د.',
+    full_name: 'أحمد العتيبي',
+    job_title: 'مستشار تنفيذي',
+    bio: 'نبذة خاصة\nالسطر الثاني',
+    profile_photo_url: 'https://cdn.example.com/avatar.jpg',
+    office_name: 'مكتب العتيبي للاستشارات',
+    work_address: 'الرياض، طريق الملك فهد',
+    google_maps_url: 'https://maps.google.com/?q=24.7136,46.6753',
+    whatsapp_url: 'https://wa.me/966501234567',
+    linkedin_url: 'https://linkedin.com/in/example',
+    instagram_url: 'https://instagram.com/example',
+    x_url: 'https://x.com/example',
+    email: 'owner@example.com',
+    website_url: 'https://example.com',
+    additional_links: [{label: 'الملف التعريفي', url: 'https://example.com/profile'}],
+    phone_numbers: [
+      {label: 'مكتب', number: '+966 50 123 4567'},
+      '+966559876543',
+    ],
+    working_hours: [{day: 'الأحد - الخميس', hours: '9:00 ص - 5:00 م'}],
+  };
+
+  // Empty {} visibility hides EVERY field
+  const hiddenAll = sanitizePersonalCardPublicProfile({...rawRow, public_visibility: {}});
+  assert.equal(hasAnyVisiblePersonalContent(hiddenAll), false);
+  assert.equal(canExportPersonalVCard(hiddenAll), false);
+  assert.equal(hiddenAll.fullName, null);
+  assert.equal(hiddenAll.email, null);
+  assert.deepEqual(hiddenAll.phoneNumbers, []);
+  assert.deepEqual(hiddenAll.additionalLinks, []);
+  assert.deepEqual(hiddenAll.workingHours, []);
+
+  // Truthy non-booleans and false MUST be rejected
+  assert.equal(isPublicFieldVisible({full_name: 'true'}, 'full_name'), false);
+  assert.equal(isPublicFieldVisible({full_name: 1}, 'full_name'), false);
+  assert.equal(isPublicFieldVisible({full_name: false}, 'full_name'), false);
+  assert.equal(isPublicFieldVisible({full_name: true}, 'full_name'), true);
+  assert.equal(isPublicFieldVisible(null, 'full_name'), false);
+
+  // Only explicitly true fields appear; internal keys never leak
+  const partial = sanitizePersonalCardPublicProfile(rawRow, {
+    full_name: true,
+    job_title: 'true', // non-boolean must be hidden
+    email: false,
+    phone_numbers: true,
+    working_hours: true,
+    additional_links: true,
+    card_id: true,
+    owner_user_id: true,
+    extra_private_note: true,
+  });
+
+  assert.equal(hasAnyVisiblePersonalContent(partial), true);
+  assert.equal(partial.fullName, 'أحمد العتيبي');
+  assert.equal(partial.jobTitle, null);
+  assert.equal(partial.email, null);
+  assert.equal(partial.officeName, null);
+  assert.equal(partial.bio, null);
+  assert.equal(partial.phoneNumbers.length, 2);
+  assert.deepEqual(partial.phoneNumbers[0], {
+    number: '+966 50 123 4567',
+    label: 'مكتب',
+    telHref: 'tel:+966501234567',
+  });
+  assert.deepEqual(partial.phoneNumbers[1], {
+    number: '+966559876543',
+    label: null,
+    telHref: 'tel:+966559876543',
+  });
+  assert.deepEqual(partial.workingHours, [{day: 'الأحد - الخميس', hours: '9:00 ص - 5:00 م'}]);
+  assert.deepEqual(partial.additionalLinks, [
+    {label: 'الملف التعريفي', url: 'https://example.com/profile'},
+  ]);
+
+  const serialized = JSON.stringify(partial);
+  assert.equal(serialized.includes('internal-card-uuid-secret'), false);
+  assert.equal(serialized.includes('internal-owner-uuid-secret'), false);
+  assert.equal(serialized.includes('DO_NOT_EXPOSE'), false);
+  assert.equal(serialized.includes('owner@example.com'), false);
+});
+
+test('personal card: sanitizes unsafe URLs, enforces HTTPS photo URLs, and supports record working_hours', () => {
+  const sanitized = sanitizePersonalCardPublicProfile(
+    {
+      profile_photo_url: 'http://insecure.example.com/photo.jpg',
+      website_url: 'javascript:alert(1)',
+      google_maps_url: 'data:text/html,<script>alert(1)</script>',
+      linkedin_url: 'https://linkedin.com/in/safe',
+      email: 'not-an-email',
+      phone_numbers: [{label: 'خطأ', number: '123'}, '+966501112233'],
+      additional_links: [
+        {label: 'سيئ', url: 'javascript:void(0)'},
+        {label: 'ناقص', url: 'https://valid.example.com'},
+        {label: '', url: 'https://nolabel.example.com'},
+      ],
+      working_hours: {
+        الأحد: '9 - 5',
+        الجمعة: '',
+      },
+    },
+    {
+      profile_photo_url: true,
+      website_url: true,
+      google_maps_url: true,
+      linkedin_url: true,
+      email: true,
+      phone_numbers: true,
+      additional_links: true,
+      working_hours: true,
+    }
+  );
+
+  assert.equal(sanitized.profilePhotoUrl, null);
+  assert.equal(sanitized.websiteUrl, null);
+  assert.equal(sanitized.googleMapsUrl, null);
+  assert.equal(sanitized.linkedinUrl, 'https://linkedin.com/in/safe');
+  assert.equal(sanitized.email, null);
+  assert.deepEqual(sanitized.phoneNumbers, [
+    {number: '+966501112233', label: null, telHref: 'tel:+966501112233'},
+  ]);
+  assert.deepEqual(sanitized.additionalLinks, [
+    {label: 'ناقص', url: 'https://valid.example.com/'},
+  ]);
+  assert.deepEqual(sanitized.workingHours, [{day: 'الأحد', hours: '9 - 5'}]);
+});
+
+test('personal card: UTF-8 Arabic vCard 3.0 includes only visible fields, escapes RFC 2426 characters, and returns null when empty', () => {
+  const emptyProfile = sanitizePersonalCardPublicProfile({full_name: 'مخفي'}, {});
+  assert.equal(buildPersonalCardVCard(emptyProfile), null);
+
+  const visibleProfile = sanitizePersonalCardPublicProfile(
+    {
+      honorific: 'م.',
+      full_name: 'سارة المنصور',
+      job_title: 'مديرة, تطوير; الأعمال',
+      office_name: 'شركة النخبة\\العالمية',
+      bio: 'السطر الأول\nالسطر الثاني',
+      work_address: 'جدة، حي الروضة',
+      email: 'sara@example.com', // kept HIDDEN below
+      website_url: 'https://example.com/sara',
+      phone_numbers: [
+        {label: 'عمل', number: '+966 50 222 3333'},
+        '+966554445555',
+      ],
+    },
+    {
+      honorific: true,
+      full_name: true,
+      job_title: true,
+      office_name: true,
+      bio: true,
+      work_address: true,
+      email: false,
+      website_url: true,
+      phone_numbers: true,
+    }
+  );
+
+  const vcard = buildPersonalCardVCard(visibleProfile);
+  assert.ok(vcard);
+  assert.match(vcard, /^BEGIN:VCARD\r\nVERSION:3\.0\r\n/);
+  assert.ok(vcard.includes('FN;CHARSET=UTF-8:م. سارة المنصور\r\n'));
+  assert.ok(vcard.includes('N;CHARSET=UTF-8:سارة المنصور;;;م.;\r\n'));
+  assert.ok(vcard.includes('ORG;CHARSET=UTF-8:شركة النخبة\\\\العالمية\r\n'));
+  assert.ok(vcard.includes('TITLE;CHARSET=UTF-8:مديرة\\, تطوير\\; الأعمال\r\n'));
+  assert.ok(vcard.includes('TEL;TYPE=VOICE,WORK:+966502223333\r\n'));
+  assert.ok(vcard.includes('TEL;TYPE=VOICE,CELL:+966554445555\r\n'));
+  assert.ok(vcard.includes('URL:https://example.com/sara\r\n'));
+  assert.ok(vcard.includes('ADR;TYPE=WORK;CHARSET=UTF-8:;;جدة، حي الروضة;;;;\r\n'));
+  assert.ok(vcard.includes('NOTE;CHARSET=UTF-8:السطر الأول\\nالسطر الثاني\r\n'));
+  assert.ok(vcard.endsWith('END:VCARD\r\n'));
+  // Hidden email MUST NOT leak into vCard
+  assert.equal(vcard.includes('sara@example.com'), false);
+  assert.equal(vcard.includes('EMAIL'), false);
+});
+
+test('personal card: API loader fails closed with backend_unavailable without network calls or mock data', async () => {
+  const originalFetch = globalThis.fetch;
+  let fetchCalled = false;
+  globalThis.fetch = (async () => {
+    fetchCalled = true;
+    throw new Error('Should not perform fetch while safe DEV endpoint is absent');
+  }) as typeof fetch;
+
+  try {
+    const res = await resolvePersonalCardByToken(VALID_TOKEN);
+    assert.deepEqual(res, {status: 'backend_unavailable'});
+    assert.equal(fetchCalled, false);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});

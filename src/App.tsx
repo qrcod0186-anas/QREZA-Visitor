@@ -3,10 +3,12 @@ import {VisitorHeader} from './components/VisitorHeader';
 import {VisitorHomePage, VisitorNotFoundPage} from './components/VisitorHomePage';
 import {matchVisitorRoute} from './lib/routeMatcher';
 import {ServiceDispatcher} from './services/ServiceDispatcher';
+import type {ServiceCode} from './types/visitor';
 
 export default function App() {
   const [pathname, setPathname] = useState(() => window.location.pathname);
   const [expiredNotice, setExpiredNotice] = useState(false);
+  const [resolvedService] = useState<ServiceCode | null>(null);
 
   useEffect(() => {
     const handlePopState = () => {
@@ -62,7 +64,7 @@ export default function App() {
             <ServiceDispatcher
               mode="qr"
               token={route.token}
-              serviceCode="car"
+              serviceCode={resolvedService ?? undefined}
               onSessionCreated={navigateToTempSession}
               onNavigateHome={navigateHome}
             />
@@ -71,7 +73,7 @@ export default function App() {
             <ServiceDispatcher
               mode="view_session"
               sessionToken={route.sessionToken}
-              serviceCode="car"
+              serviceCode={resolvedService ?? undefined}
               onNavigateHome={navigateHome}
             />
           )}
@@ -85,10 +87,14 @@ export default function App() {
             QREZA
           </div>
           <div className="font-en mt-1 text-[0.72rem] uppercase text-[#9A968F]">
-            Smart Vehicle Communication
+            {resolvedService === 'personal'
+              ? 'Smart Executive Identity'
+              : 'Smart Vehicle Communication'}
           </div>
           <p className="mt-2.5 text-[0.72rem] text-[#6E6A63]">
-            التواصل يتم بخصوصية تامة عبر منصة QREZA دون كشف بيانات الزائر
+            {resolvedService === 'personal'
+              ? 'بطاقة هوية رقمية عبر منصة QREZA — تُعرض البيانات المصرح بها فقط'
+              : 'التواصل يتم بخصوصية تامة عبر منصة QREZA دون كشف بيانات الزائر'}
           </p>
         </footer>
       </div>
