@@ -12,7 +12,7 @@ import type {
 import {getOrCreateVisitorKey} from './visitorIdentity';
 
 const ALERT_TYPE_KEY_REGEX = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
-const E164_PHONE_REGEX = /^\+[1-9]\d{6,14}$/;
+const E164_PHONE_REGEX = /^\+[1-9]\d{7,14}$/;
 
 function parsePublicContact(raw: unknown): CarContactPublicInfo {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
@@ -57,7 +57,7 @@ export function buildWhatsAppUrl(
     return null;
   }
   const digits = trimmed.replace(/\D/g, '');
-  if (!/^[1-9]\d{6,14}$/.test(digits)) {
+  if (!/^[1-9]\d{7,14}$/.test(digits)) {
     return null;
   }
   return `https://wa.me/${digits}`;

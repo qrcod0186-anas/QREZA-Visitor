@@ -6,7 +6,7 @@ import { createClient } from "npm:@supabase/supabase-js@2";
 const HASH_REGEX = /^[a-f0-9]{64}$/;
 const VISITOR_KEY_REGEX = /^[A-Za-z0-9_-]{32,128}$/;
 const ALERT_TYPE_KEY_REGEX = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
-const E164_PHONE_REGEX = /^\+[1-9]\d{6,14}$/;
+const E164_PHONE_REGEX = /^\+[1-9]\d{7,14}$/;
 const MAX_BODY_BYTES = 8 * 1024;
 const SESSION_TTL_MS = 120_000;
 

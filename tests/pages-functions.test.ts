@@ -4522,6 +4522,382 @@ test('LOCAL SIMULATION: car_vehicle_profiles privacy rules, zero profiles fallba
   }
 });
 
+test('LOCAL SIMULATION: get-car-visitor-page reads car_vehicle_profiles exclusively, never queries profiles, preserves security checks, and matches get-car-view-session', async () => {
+  const {createHmac} = await import('node:crypto');
+  const hmacSecret = 'local-test-hmac-secret-gcvp-0123456';
+  const visitorKey = 'VisitorKeyGcvp_StrongRandom_1234567890ab';
+  const visitorHash = createHmac('sha256', hmacSecret).update(visitorKey).digest('hex');
+  const cardHash = (await hashQrCardTokenHex(VALID_TOKEN))!;
+  const sessionToken = 'SessionTok_Gcvp_1234567890abcdefghijklmno';
+
+  interface ProfileRow {
+    owner_display_name: string | null;
+    contact_phone_e164: string | null;
+    whatsapp_phone_e164: string | null;
+    show_owner_name: boolean;
+    show_phone: boolean;
+    show_whatsapp: boolean;
+    vehicle_label: string | null;
+    vehicle_color: string | null;
+    plate_hint: string | null;
+    show_vehicle_label: boolean;
+    show_vehicle_color: boolean;
+    show_plate_hint: boolean;
+  }
+
+  const runDirectPage = async (opts: {
+    method?: string;
+    tokenHash?: string;
+    cardExists?: boolean;
+    activationExists?: boolean;
+    profileRow?: ProfileRow | null;
+    profileError?: boolean;
+    cardError?: boolean;
+    activationError?: boolean;
+  }) => {
+    const queriedTables: string[] = [];
+    const mockDb = {
+      from(table: string) {
+        queriedTables.push(table);
+        if (table === 'profiles') {
+          throw new Error('FORBIDDEN: get-car-visitor-page must never query public.profiles');
+        }
+        const filters: Record<string, unknown> = {};
+        const builder = {
+          select() {
+            return builder;
+          },
+          eq(col: string, val: unknown) {
+            filters[col] = val;
+            return builder;
+          },
+          is(col: string, val: unknown) {
+            filters[col] = val;
+            return builder;
+          },
+          limit() {
+            return builder;
+          },
+          async maybeSingle() {
+            if (table === 'qr_cards') {
+              if (opts.cardError) return {data: null, error: {message: 'db_err'}};
+              if (opts.cardExists === false) return {data: null, error: null};
+              return {data: {id: 'card-gcvp-1', status: 'active'}, error: null};
+            }
+            if (table === 'card_activations') {
+              if (opts.activationError) return {data: null, error: {message: 'db_err'}};
+              if (opts.activationExists === false) return {data: null, error: null};
+              return {data: {user_id: 'owner-uuid-1'}, error: null};
+            }
+            if (table === 'car_vehicle_profiles') {
+              assert.equal(filters.card_id, 'card-gcvp-1');
+              if (opts.profileError) return {data: null, error: {message: 'db_err'}};
+              return {data: opts.profileRow ?? null, error: null};
+            }
+            return {data: null, error: null};
+          },
+        };
+        return builder;
+      },
+    };
+
+    const handler = await loadEdgeFunctionHandler(
+      'supabase/functions/get-car-visitor-page/index.ts',
+      {
+        env: {
+          SUPABASE_URL: 'https://example.supabase.co',
+          SUPABASE_SERVICE_ROLE_KEY: 'service-key',
+        },
+        createClient: () => mockDb,
+      }
+    );
+
+    const res = await handler(
+      new Request('https://example.supabase.co/functions/v1/get-car-visitor-page', {
+        method: opts.method ?? 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body:
+          (opts.method ?? 'POST') === 'POST'
+            ? JSON.stringify({token_hash: opts.tokenHash ?? cardHash})
+            : undefined,
+      })
+    );
+    return {
+      res,
+      body: (await res.json()) as Record<string, unknown>,
+      queriedTables,
+    };
+  };
+
+  const fullProfile: ProfileRow = {
+    owner_display_name: 'اسم البطاقة العام',
+    contact_phone_e164: '+966501234567',
+    whatsapp_phone_e164: '+966559876543',
+    show_owner_name: true,
+    show_phone: true,
+    show_whatsapp: true,
+    vehicle_label: 'لكزس ES',
+    vehicle_color: 'أسود',
+    plate_hint: 'س ط ع 5678',
+    show_vehicle_label: true,
+    show_vehicle_color: true,
+    show_plate_hint: true,
+  };
+
+  // Security checks preserved
+  assert.equal((await runDirectPage({method: 'GET'})).res.status, 405);
+  assert.equal((await runDirectPage({tokenHash: 'bad-hash'})).res.status, 400);
+  const missingCard = await runDirectPage({cardExists: false});
+  assert.equal(missingCard.res.status, 404);
+  assert.deepEqual(missingCard.body, {status: 'unavailable'});
+  const missingAct = await runDirectPage({activationExists: false});
+  assert.equal(missingAct.res.status, 404);
+  assert.deepEqual(missingAct.body, {status: 'unavailable'});
+
+  // Lookup errors return 503
+  assert.equal((await runDirectPage({cardError: true})).res.status, 503);
+  assert.equal((await runDirectPage({activationError: true})).res.status, 503);
+  const profileErr = await runDirectPage({profileError: true});
+  assert.equal(profileErr.res.status, 503);
+  assert.deepEqual(profileErr.body, {error: 'public_profile_lookup_failed'});
+
+  // All visible from car_vehicle_profiles (NEVER queries profiles)
+  const visible = await runDirectPage({profileRow: fullProfile});
+  assert.equal(visible.res.status, 200);
+  assert.equal(visible.res.headers.get('Cache-Control'), 'no-store');
+  assert.equal(visible.queriedTables.includes('profiles'), false);
+  assert.equal(visible.queriedTables.includes('car_vehicle_profiles'), true);
+  assert.deepEqual(visible.body, {
+    status: 'valid',
+    service: 'car',
+    ownerDisplayName: 'اسم البطاقة العام',
+    vehicle: {label: 'لكزس ES', color: 'أسود', plateHint: 'س ط ع 5678'},
+    contact: {
+      phoneAllowed: true,
+      phoneE164: '+966501234567',
+      whatsappAllowed: true,
+      whatsappPhoneE164: '+966559876543',
+    },
+  });
+
+  // Hidden toggles & missing row return empty/hidden without profiles fallback
+  const hiddenAll = await runDirectPage({
+    profileRow: {
+      ...fullProfile,
+      show_owner_name: false,
+      show_phone: false,
+      show_whatsapp: false,
+      show_vehicle_label: false,
+      show_vehicle_color: false,
+      show_plate_hint: false,
+    },
+  });
+  assert.deepEqual(hiddenAll.body, {
+    status: 'valid',
+    service: 'car',
+    ownerDisplayName: null,
+    vehicle: null,
+    contact: {
+      phoneAllowed: false,
+      phoneE164: null,
+      whatsappAllowed: false,
+      whatsappPhoneE164: null,
+    },
+  });
+
+  const missingRow = await runDirectPage({profileRow: null});
+  assert.equal(missingRow.queriedTables.includes('profiles'), false);
+  assert.deepEqual(missingRow.body, hiddenAll.body);
+
+  // Strict E.164 ^\+[1-9]\d{7,14}$ rejects 7-digit +1234567 and local formats
+  const badE164 = await runDirectPage({
+    profileRow: {
+      ...fullProfile,
+      contact_phone_e164: '+1234567',
+      whatsapp_phone_e164: '0559876543',
+    },
+  });
+  assert.deepEqual(badE164.body.contact, {
+    phoneAllowed: false,
+    phoneE164: null,
+    whatsappAllowed: false,
+    whatsappPhoneE164: null,
+  });
+  assert.equal(buildWhatsAppUrl('+1234567'), null);
+  assert.equal(buildWhatsAppUrl('+966559876543'), 'https://wa.me/966559876543');
+
+  // End-to-end parity between real get-car-visitor-page (/resolve) and real get-car-view-session (/session/view)
+  const sharedDb = {
+    from(table: string) {
+      if (table === 'profiles') {
+        throw new Error('FORBIDDEN: profiles table must never be queried');
+      }
+      const filters: Record<string, unknown> = {};
+      const resolveRows = () => ({data: [], error: null});
+      const builder = {
+        select() {
+          return builder;
+        },
+        eq(col: string, val: unknown) {
+          filters[col] = val;
+          return builder;
+        },
+        is(col: string, val: unknown) {
+          filters[col] = val;
+          return builder;
+        },
+        limit() {
+          return builder;
+        },
+        order() {
+          return Promise.resolve(resolveRows());
+        },
+        then(resolve: (val: unknown) => unknown, reject?: (err: unknown) => unknown) {
+          return Promise.resolve(resolveRows()).then(resolve, reject);
+        },
+        async maybeSingle() {
+          if (table === 'qr_cards') {
+            return {data: {id: 'card-parity-1', status: 'active'}, error: null};
+          }
+          if (table === 'card_activations') {
+            return {data: {user_id: 'owner-parity-1'}, error: null};
+          }
+          if (table === 'car_vehicle_profiles') {
+            return {data: fullProfile, error: null};
+          }
+          if (table === 'car_visitor_devices') {
+            if (filters.visitor_key_hash === visitorHash || filters.id === 'dev-parity-1') {
+              return {data: {id: 'dev-parity-1', status: 'active'}, error: null};
+            }
+            return {data: null, error: null};
+          }
+          if (table === 'car_global_blocked_visitors') {
+            return {data: null, error: null};
+          }
+          return {data: null, error: null};
+        },
+      };
+      return builder;
+    },
+    async rpc(name: string) {
+      if (name === 'verify_car_view_session') {
+        return {
+          data: {
+            is_valid: true,
+            reason: 'valid',
+            session_id: 'sess-parity-1',
+            card_id: 'card-parity-1',
+            card_token_hash: cardHash,
+            issued_at: '2026-12-19T12:00:00.000Z',
+            expires_at: '2026-12-19T12:02:00.000Z',
+            server_now: '2026-12-19T12:00:10.000Z',
+            visitor_device_id: 'dev-parity-1',
+          },
+          error: null,
+        };
+      }
+      if (name === 'check_car_visitor_block') {
+        return {data: {is_blocked: false}, error: null};
+      }
+      if (name === 'invalidate_car_view_session') {
+        return {data: true, error: null};
+      }
+      throw new Error(`Unexpected RPC: ${name}`);
+    },
+  };
+
+  const pageHandler = await loadEdgeFunctionHandler(
+    'supabase/functions/get-car-visitor-page/index.ts',
+    {
+      env: {
+        SUPABASE_URL: 'https://example.supabase.co',
+        SUPABASE_SERVICE_ROLE_KEY: 'service-key',
+      },
+      createClient: () => sharedDb,
+    }
+  );
+  const sessionHandler = await loadEdgeFunctionHandler(
+    'supabase/functions/get-car-view-session/index.ts',
+    {
+      env: {
+        SUPABASE_URL: 'https://example.supabase.co',
+        SUPABASE_SERVICE_ROLE_KEY: 'service-key',
+        SUPABASE_ANON_KEY: 'anon-key',
+        VISITOR_HMAC_SECRET: hmacSecret,
+      },
+      createClient: () => sharedDb,
+      fetch: (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        if (url.includes('/functions/v1/get-car-visitor-page')) {
+          return pageHandler(new Request(url, init));
+        }
+        throw new Error(`Unexpected fetch from get-car-view-session: ${url}`);
+      }) as typeof fetch,
+    }
+  );
+
+  const originalFetch = globalThis.fetch;
+  try {
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('/functions/v1/get-car-visitor-page')) {
+        return pageHandler(new Request(url, init));
+      }
+      if (url.includes('/functions/v1/get-car-view-session')) {
+        return sessionHandler(new Request(url, init));
+      }
+      if (url.startsWith('/api/public/car/resolve')) {
+        return resolvePost({
+          request: new Request(`https://qreza.pages.dev${url}`, {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json', Origin: 'https://qreza.pages.dev'},
+            body: init?.body,
+          }),
+          env: {
+            SUPABASE_URL: 'https://example.supabase.co',
+            SUPABASE_ANON_KEY: 'anon-key',
+            CAR_VIEW_SESSION_SECRET: 'test-session-secret-0123456789abcdef',
+            ALLOWED_ORIGINS: 'https://qreza.pages.dev',
+          },
+        });
+      }
+      return sessionViewPost({
+        request: new Request(`https://qreza.pages.dev${url}`, {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json', Origin: 'https://qreza.pages.dev'},
+          body: init?.body,
+        }),
+        env: {
+          SUPABASE_URL: 'https://example.supabase.co',
+          SUPABASE_ANON_KEY: 'anon-key',
+          SUPABASE_CAR_SESSIONS_ENABLED: 'true',
+          ALLOWED_ORIGINS: 'https://qreza.pages.dev',
+        },
+      });
+    }) as typeof fetch;
+
+    resetIsolateSessionCacheForTests();
+    const directRes = await resolveCarVisitorPage(VALID_TOKEN, undefined, visitorKey);
+    resetIsolateSessionCacheForTests();
+    const sessionRes = await resolveCarViewSession(sessionToken, undefined, visitorKey);
+
+    assert.equal(directRes.status, 'valid');
+    assert.equal(sessionRes.status, 'valid');
+    assert.equal(directRes.ownerDisplayName, sessionRes.ownerDisplayName);
+    assert.deepEqual(directRes.vehicle, sessionRes.vehicle);
+    assert.deepEqual(directRes.contact, sessionRes.contact);
+    assert.deepEqual(directRes.contact, {
+      phoneAllowed: true,
+      phoneE164: '+966501234567',
+      whatsappAllowed: true,
+      whatsappPhoneE164: '+966559876543',
+    });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+
 
 
 

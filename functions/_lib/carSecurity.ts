@@ -219,7 +219,7 @@ export function sanitizePublicCarPayload(raw: Record<string, unknown>) {
       ? rawContact.phoneE164.trim()
       : null;
   const safePhone =
-    rawPhone && /^\+[1-9]\d{6,14}$/.test(rawPhone) ? rawPhone : null;
+    rawPhone && /^\+[1-9]\d{7,14}$/.test(rawPhone) ? rawPhone : null;
 
   const whatsappAllowed = Boolean(rawContact?.whatsappAllowed === true);
   const rawWhatsapp =
@@ -227,7 +227,7 @@ export function sanitizePublicCarPayload(raw: Record<string, unknown>) {
       ? rawContact.whatsappPhoneE164.trim()
       : null;
   const safeWhatsapp =
-    rawWhatsapp && /^\+[1-9]\d{6,14}$/.test(rawWhatsapp) ? rawWhatsapp : null;
+    rawWhatsapp && /^\+[1-9]\d{7,14}$/.test(rawWhatsapp) ? rawWhatsapp : null;
 
   let alertTypesField:
     | {alertTypes: Array<{value: string; label: string; helper: string}>; alertTypesError: boolean}
