@@ -49,6 +49,7 @@ export function PersonalCardPage({
   );
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [photoFailed, setPhotoFailed] = useState(false);
+  const [retryNonce, setRetryNonce] = useState(0);
 
   useEffect(() => {
     if (initialStatus !== undefined || initialProfile !== null) {
@@ -69,11 +70,16 @@ export function PersonalCardPage({
           return;
         }
         if (res.status === 'valid' && res.profile) {
-          setProfile(res.profile);
-          setStatus('valid');
+          if (hasAnyVisiblePersonalContent(res.profile)) {
+            setProfile(res.profile);
+            setStatus('valid');
+          } else {
+            setProfile(null);
+            setStatus('no_public_data');
+          }
         } else {
           setProfile(null);
-          setStatus(res.status === 'valid' ? 'invalid_or_not_found' : res.status);
+          setStatus(res.status === 'valid' ? 'no_public_data' : res.status);
         }
       })
       .catch((err) => {
@@ -87,7 +93,7 @@ export function PersonalCardPage({
     return () => {
       controller.abort();
     };
-  }, [token, initialProfile, initialStatus]);
+  }, [token, initialProfile, initialStatus, retryNonce]);
 
   const handleCopy = async (key: string, text: string) => {
     try {
@@ -135,10 +141,10 @@ export function PersonalCardPage({
     );
   }
 
-  if (status !== 'valid' || !profile) {
+  if (status !== 'valid' || !profile || !hasAnyVisiblePersonalContent(profile)) {
     const messageMap: Record<
       Exclude<PersonalCardPageStatus, 'loading' | 'valid'>,
-      {title: string; body: string}
+      {title: string; body: string; retryable?: boolean}
     > = {
       invalid_or_not_found: {
         title: 'البطاقة غير متاحة',
@@ -148,6 +154,19 @@ export function PersonalCardPage({
         title: 'البطاقة غير مفعّلة',
         body: 'هذه البطاقة غير نشطة حاليًا أو تم إيقاف عرضها مؤقتًا من قبل صاحبها.',
       },
+      unsupported_service: {
+        title: 'الخدمة غير متاحة حاليًا',
+        body: 'هذه البطاقة غير مرتبطة بخدمة الكارت الشخصي النشطة حاليًا.',
+      },
+      no_public_data: {
+        title: 'لا توجد بيانات عامة للعرض',
+        body: 'لم يقم صاحب البطاقة بتفعيل أي بيانات عامة للعرض على هذه البطاقة حاليًا.',
+      },
+      timeout: {
+        title: 'انتهت مهلة الاتصال',
+        body: 'استغرق تحميل بيانات البطاقة وقتًا أطول من المعتاد. يُرجى المحاولة مرة أخرى.',
+        retryable: true,
+      },
       backend_unavailable: {
         title: 'خدمة الكارت الشخصي غير متاحة حاليًا',
         body: 'لا يتوفر حاليًا مصدر عام آمن لقراءة بيانات الكارت الشخصي. لن يتم عرض أي بيانات غير مصرح بها.',
@@ -155,10 +174,12 @@ export function PersonalCardPage({
       server_unavailable: {
         title: 'تعذر تحميل البطاقة مؤقتًا',
         body: 'حدث تعذر مؤقت أثناء الاتصال بالخدمة. يُرجى المحاولة مرة أخرى لاحقًا.',
+        retryable: true,
       },
     };
-    const info =
-      messageMap[status === 'valid' ? 'invalid_or_not_found' : status];
+    const effectiveStatus: Exclude<PersonalCardPageStatus, 'loading' | 'valid'> =
+      status === 'valid' ? 'no_public_data' : status;
+    const info = messageMap[effectiveStatus];
 
     return (
       <section
@@ -174,15 +195,26 @@ export function PersonalCardPage({
         <p className="mx-auto mt-2 max-w-[340px] text-[0.88rem] leading-relaxed text-[#9A968F]">
           {info.body}
         </p>
-        {onNavigateHome && (
-          <button
-            type="button"
-            onClick={onNavigateHome}
-            className="mt-5 inline-flex min-h-[44px] items-center justify-center rounded-full border border-[rgba(212,175,98,0.55)] bg-transparent px-6 py-2.5 text-[0.88rem] font-bold text-[#E8CD8C] transition-colors hover:bg-[rgba(212,175,98,0.14)]"
-          >
-            العودة للرئيسية
-          </button>
-        )}
+        <div className="mt-5 flex flex-wrap items-center justify-center gap-3">
+          {info.retryable && initialStatus === undefined && initialProfile === null && (
+            <button
+              type="button"
+              onClick={() => setRetryNonce((n) => n + 1)}
+              className="inline-flex min-h-[44px] items-center justify-center rounded-full border border-[rgba(212,175,98,0.55)] bg-[rgba(212,175,98,0.12)] px-6 py-2.5 text-[0.88rem] font-bold text-[#E8CD8C] transition-colors hover:bg-[rgba(212,175,98,0.2)]"
+            >
+              إعادة المحاولة
+            </button>
+          )}
+          {onNavigateHome && (
+            <button
+              type="button"
+              onClick={onNavigateHome}
+              className="inline-flex min-h-[44px] items-center justify-center rounded-full border border-[rgba(212,175,98,0.55)] bg-transparent px-6 py-2.5 text-[0.88rem] font-bold text-[#E8CD8C] transition-colors hover:bg-[rgba(212,175,98,0.14)]"
+            >
+              العودة للرئيسية
+            </button>
+          )}
+        </div>
       </section>
     );
   }

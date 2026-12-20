@@ -57,6 +57,10 @@ import {
 } from '../src/lib/visitorIdentity';
 import {resolvePersonalCardByToken} from '../src/services/personal/personalCardApi';
 import {
+  adaptPersonalCardResponse,
+  adaptPersonalCardServerProfile,
+} from '../src/services/personal/personalCardAdapter';
+import {
   buildPersonalCardVCard,
   canExportPersonalVCard,
   hasAnyVisiblePersonalContent,
@@ -64,6 +68,18 @@ import {
   parseServerServiceCode,
   sanitizePersonalCardPublicProfile,
 } from '../src/services/personal/personalCardPrivacy';
+import {
+  adaptQrServiceResponse,
+  resolveQrService,
+} from '../src/services/qr/qrServiceResolver';
+import {
+  onRequestOptions as qrResolveServiceOptions,
+  onRequestPost as qrResolveServicePost,
+} from '../functions/api/public/qr/resolve-service';
+import {
+  onRequestOptions as personalResolveOptions,
+  onRequestPost as personalResolvePost,
+} from '../functions/api/public/personal/resolve';
 
 const VALID_TOKEN =
   'a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90';
@@ -5110,19 +5126,382 @@ test('personal card: UTF-8 Arabic vCard 3.0 includes only visible fields, escape
   assert.equal(vcard.includes('EMAIL'), false);
 });
 
-test('personal card: API loader fails closed with backend_unavailable without network calls or mock data', async () => {
+test('phase 4: resolve-qr-service proxy & client resolve car/personal via token_hash only and never default on failure', async () => {
   const originalFetch = globalThis.fetch;
-  let fetchCalled = false;
-  globalThis.fetch = (async () => {
-    fetchCalled = true;
-    throw new Error('Should not perform fetch while safe DEV endpoint is absent');
-  }) as typeof fetch;
+  const originalConsoleLog = console.log;
+  const originalConsoleError = console.error;
+  const logs: string[] = [];
+  console.log = (...args: unknown[]) => logs.push(args.map(String).join(' '));
+  console.error = (...args: unknown[]) => logs.push(args.map(String).join(' '));
+
+  const expectedHash = await hashQrCardTokenHex(VALID_TOKEN);
+  assert.ok(expectedHash);
+
+  const env = {
+    SUPABASE_URL: 'https://upelseojppxdafoahudi.supabase.co',
+    SUPABASE_ANON_KEY: 'anon-test-key',
+  };
+
+  let upstreamMode:
+    | 'car'
+    | 'personal'
+    | 'not_found'
+    | 'inactive'
+    | 'unsupported'
+    | 'missing_code'
+    | 'bad_json'
+    | 'fn_not_found'
+    | 'http_500'
+    | 'timeout'
+    | 'network_error' = 'car';
+  const capturedUpstreamBodies: Array<{url: string; body: Record<string, unknown>}> = [];
 
   try {
-    const res = await resolvePersonalCardByToken(VALID_TOKEN);
-    assert.deepEqual(res, {status: 'backend_unavailable'});
-    assert.equal(fetchCalled, false);
+    // CORS preflight checks
+    assert.equal(
+      qrResolveServiceOptions({
+        request: new Request(`${SAME_ORIGIN}/api/public/qr/resolve-service`, {
+          method: 'OPTIONS',
+          headers: {Origin: SAME_ORIGIN},
+        }),
+        env,
+      }).status,
+      204
+    );
+    assert.equal(
+      qrResolveServiceOptions({
+        request: new Request(`${SAME_ORIGIN}/api/public/qr/resolve-service`, {
+          method: 'OPTIONS',
+          headers: {Origin: 'https://evil.example'},
+        }),
+        env,
+      }).status,
+      403
+    );
+
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+
+      // Client calls same-origin proxy -> invoke real proxy handler
+      if (url.startsWith('/api/public/qr/resolve-service')) {
+        return qrResolveServicePost({
+          request: makePostRequest(url, typeof init?.body === 'string' ? init.body : '{}'),
+          env,
+        });
+      }
+
+      // Proxy calls Supabase Edge Function resolve-qr-service
+      assert.equal(url, 'https://upelseojppxdafoahudi.supabase.co/functions/v1/resolve-qr-service');
+      const parsedBody = JSON.parse(String(init?.body || '{}')) as Record<string, unknown>;
+      capturedUpstreamBodies.push({url, body: parsedBody});
+
+      if (upstreamMode === 'network_error') {
+        throw new TypeError('Network failed');
+      }
+      if (upstreamMode === 'timeout') {
+        const abortErr = new Error('Timed out');
+        abortErr.name = 'AbortError';
+        throw abortErr;
+      }
+      if (upstreamMode === 'car') {
+        return new Response(JSON.stringify({status: 'valid', service_code: 'car'}), {status: 200});
+      }
+      if (upstreamMode === 'personal') {
+        return new Response(JSON.stringify({status: 'valid', service_code: 'personal'}), {status: 200});
+      }
+      if (upstreamMode === 'not_found') {
+        return new Response(JSON.stringify({status: 'invalid_or_not_found'}), {status: 404});
+      }
+      if (upstreamMode === 'inactive') {
+        return new Response(JSON.stringify({status: 'inactive_or_suspended'}), {status: 403});
+      }
+      if (upstreamMode === 'unsupported') {
+        return new Response(JSON.stringify({status: 'valid', service_code: 'hotel'}), {status: 200});
+      }
+      if (upstreamMode === 'missing_code') {
+        return new Response(JSON.stringify({status: 'valid'}), {status: 200});
+      }
+      if (upstreamMode === 'bad_json') {
+        return new Response('not-json{{', {status: 200});
+      }
+      if (upstreamMode === 'fn_not_found') {
+        return new Response(JSON.stringify({code: 'NOT_FOUND', message: 'Requested function was not found'}), {status: 404});
+      }
+      return new Response(JSON.stringify({error: 'boom'}), {status: 500});
+    }) as typeof fetch;
+
+    // 1. car routes strictly to car
+    upstreamMode = 'car';
+    assert.deepEqual(await resolveQrService(VALID_TOKEN), {
+      status: 'resolved',
+      serviceCode: 'car',
+    });
+
+    // 2. personal routes strictly to personal
+    upstreamMode = 'personal';
+    assert.deepEqual(await resolveQrService(VALID_TOKEN), {
+      status: 'resolved',
+      serviceCode: 'personal',
+    });
+
+    // Verify ONLY token_hash was forwarded to Supabase (never raw token)
+    assert.equal(capturedUpstreamBodies.length, 2);
+    for (const call of capturedUpstreamBodies) {
+      assert.deepEqual(call.body, {token_hash: expectedHash});
+      assert.equal('token' in call.body, false);
+    }
+
+    // 3. Failure states NEVER fall back to car or personal
+    upstreamMode = 'not_found';
+    assert.deepEqual(await resolveQrService(VALID_TOKEN), {status: 'invalid_or_not_found'});
+    upstreamMode = 'inactive';
+    assert.deepEqual(await resolveQrService(VALID_TOKEN), {status: 'inactive_or_suspended'});
+    upstreamMode = 'unsupported';
+    assert.deepEqual(await resolveQrService(VALID_TOKEN), {status: 'unsupported_service'});
+    upstreamMode = 'missing_code';
+    assert.deepEqual(await resolveQrService(VALID_TOKEN), {status: 'server_unavailable'});
+    upstreamMode = 'bad_json';
+    assert.deepEqual(await resolveQrService(VALID_TOKEN), {status: 'server_unavailable'});
+    upstreamMode = 'fn_not_found';
+    assert.deepEqual(await resolveQrService(VALID_TOKEN), {status: 'server_unavailable'});
+    upstreamMode = 'http_500';
+    assert.deepEqual(await resolveQrService(VALID_TOKEN), {status: 'server_unavailable'});
+    upstreamMode = 'timeout';
+    assert.deepEqual(await resolveQrService(VALID_TOKEN), {status: 'timeout'});
+    upstreamMode = 'network_error';
+    assert.deepEqual(await resolveQrService(VALID_TOKEN), {status: 'server_unavailable'});
+
+    // 4. Malformed QR token fails before calling Supabase
+    const callsBeforeBad = capturedUpstreamBodies.length;
+    assert.deepEqual(await resolveQrService('not-a-hex-token'), {status: 'invalid_or_not_found'});
+    assert.equal(capturedUpstreamBodies.length, callsBeforeBad);
+
+    // 5. Adapter rejects missing/unknown service_code
+    assert.deepEqual(adaptQrServiceResponse({status: 'valid', service_code: 'car?x=1'}, 200), {
+      status: 'unsupported_service',
+    });
+    assert.deepEqual(adaptQrServiceResponse(null, 504), {status: 'timeout'});
+
+    // 6. Zero tokens or hashes printed in logs
+    const joinedLogs = logs.join('\n');
+    assert.equal(joinedLogs.includes(VALID_TOKEN), false);
+    assert.equal(joinedLogs.includes(expectedHash), false);
   } finally {
     globalThis.fetch = originalFetch;
+    console.log = originalConsoleLog;
+    console.error = originalConsoleError;
   }
 });
+
+test('phase 4: get-personal-card-page proxy, adapter, unsafe URL filtering, empty profile rejection, and cross-card isolation', async () => {
+  const originalFetch = globalThis.fetch;
+  const originalConsoleLog = console.log;
+  const originalConsoleError = console.error;
+  const logs: string[] = [];
+  console.log = (...args: unknown[]) => logs.push(args.map(String).join(' '));
+  console.error = (...args: unknown[]) => logs.push(args.map(String).join(' '));
+
+  const tokenA = VALID_TOKEN;
+  const tokenB = 'b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1';
+  const hashA = await hashQrCardTokenHex(tokenA);
+  const hashB = await hashQrCardTokenHex(tokenB);
+  assert.ok(hashA && hashB && hashA !== hashB);
+
+  const env = {
+    SUPABASE_URL: 'https://upelseojppxdafoahudi.supabase.co',
+    SUPABASE_ANON_KEY: 'anon-test-key',
+  };
+
+  const upstreamRequests: Array<Record<string, unknown>> = [];
+
+  try {
+    // CORS preflight
+    assert.equal(
+      personalResolveOptions({
+        request: new Request(`${SAME_ORIGIN}/api/public/personal/resolve`, {
+          method: 'OPTIONS',
+          headers: {Origin: SAME_ORIGIN},
+        }),
+        env,
+      }).status,
+      204
+    );
+    assert.equal(
+      personalResolveOptions({
+        request: new Request(`${SAME_ORIGIN}/api/public/personal/resolve`, {
+          method: 'OPTIONS',
+          headers: {Origin: 'https://evil.example'},
+        }),
+        env,
+      }).status,
+      403
+    );
+
+    let modeB: 'empty' | 'inactive' | 'wrong_service' | 'bad_json' | 'timeout' | 'http_500' = 'inactive';
+
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+
+      if (url.startsWith('/api/public/personal/resolve')) {
+        return personalResolvePost({
+          request: makePostRequest(url, typeof init?.body === 'string' ? init.body : '{}'),
+          env,
+        });
+      }
+
+      assert.equal(url, 'https://upelseojppxdafoahudi.supabase.co/functions/v1/get-personal-card-page');
+      const body = JSON.parse(String(init?.body || '{}')) as Record<string, unknown>;
+      upstreamRequests.push(body);
+
+      if (body.token_hash === hashA) {
+        return new Response(
+          JSON.stringify({
+            status: 'valid',
+            service_code: 'personal',
+            profile: {
+              // Internal/private columns that MUST be stripped
+              card_id: 'secret-card-id-123',
+              owner_user_id: 'secret-owner-id-456',
+              user_id: 'secret-user-789',
+              // Allowed snake_case server-filtered fields
+              honorific: 'د.',
+              full_name: 'خالد السبيعي',
+              job_title: 'المدير التنفيذي',
+              bio: 'خبرة في التحول الرقمي',
+              profile_photo_url: 'http://insecure.example.com/photo.jpg', // MUST be rejected (non-HTTPS)
+              office_name: 'مجموعة السبيعي',
+              work_address: 'الرياض، العليا',
+              google_maps_url: 'https://maps.google.com/?q=24.7,46.6',
+              whatsapp_url: 'https://wa.me/966501234567',
+              linkedin_url: 'javascript:alert(1)', // MUST be rejected (unsafe)
+              instagram_url: 'https://instagram.com/example',
+              x_url: 'https://x.com/example',
+              email: 'owner@example.com',
+              website_url: 'data:text/html,<script>1</script>', // MUST be rejected (unsafe)
+              additional_links: [
+                {label: 'رابط آمن', url: 'https://example.com/deck'},
+                {label: 'رابط خطير', url: 'javascript:void(0)'},
+              ],
+              phone_numbers: [
+                {label: 'مكتب', number: '+966 50 123 4567'},
+                '+966559876543',
+              ],
+              working_hours: [{day: 'الأحد - الخميس', hours: '9:00 - 17:00'}],
+            },
+          }),
+          {status: 200}
+        );
+      }
+
+      if (modeB === 'empty') {
+        return new Response(JSON.stringify({status: 'valid', service_code: 'personal', profile: {}}), {status: 200});
+      }
+      if (modeB === 'wrong_service') {
+        return new Response(JSON.stringify({status: 'valid', service_code: 'car', profile: {full_name: 'خطأ'}}), {status: 200});
+      }
+      if (modeB === 'bad_json') {
+        return new Response('{broken', {status: 200});
+      }
+      if (modeB === 'timeout') {
+        const abortErr = new Error('Timed out');
+        abortErr.name = 'AbortError';
+        throw abortErr;
+      }
+      if (modeB === 'http_500') {
+        return new Response(JSON.stringify({error: 'internal'}), {status: 500});
+      }
+      return new Response(JSON.stringify({status: 'inactive_or_suspended'}), {status: 403});
+    }) as typeof fetch;
+
+    // Card A succeeds with snake_case -> camelCase adaptation & strict sanitization
+    const resA = await resolvePersonalCardByToken(tokenA);
+    assert.equal(resA.status, 'valid');
+    assert.equal(resA.service, 'personal');
+    assert.ok(resA.profile);
+    assert.equal(resA.profile.honorific, 'د.');
+    assert.equal(resA.profile.fullName, 'خالد السبيعي');
+    assert.equal(resA.profile.jobTitle, 'المدير التنفيذي');
+    assert.equal(resA.profile.bio, 'خبرة في التحول الرقمي');
+    assert.equal(resA.profile.profilePhotoUrl, null); // http blocked
+    assert.equal(resA.profile.linkedinUrl, null); // javascript: blocked
+    assert.equal(resA.profile.websiteUrl, null); // data: blocked
+    assert.equal(resA.profile.officeName, 'مجموعة السبيعي');
+    assert.equal(resA.profile.workAddress, 'الرياض، العليا');
+    assert.equal(resA.profile.googleMapsUrl, 'https://maps.google.com/?q=24.7,46.6');
+    assert.equal(resA.profile.whatsappUrl, 'https://wa.me/966501234567');
+    assert.equal(resA.profile.instagramUrl, 'https://instagram.com/example');
+    assert.equal(resA.profile.xUrl, 'https://x.com/example');
+    assert.equal(resA.profile.email, 'owner@example.com');
+    assert.deepEqual(resA.profile.additionalLinks, [
+      {label: 'رابط آمن', url: 'https://example.com/deck'},
+    ]);
+    assert.equal(resA.profile.phoneNumbers.length, 2);
+    assert.deepEqual(resA.profile.workingHours, [{day: 'الأحد - الخميس', hours: '9:00 - 17:00'}]);
+
+    const serializedA = JSON.stringify(resA);
+    assert.equal(serializedA.includes('secret-card-id-123'), false);
+    assert.equal(serializedA.includes('secret-owner-id-456'), false);
+    assert.equal(serializedA.includes('secret-user-789'), false);
+    assert.equal(serializedA.includes('javascript:'), false);
+    assert.equal(serializedA.includes('data:text/html'), false);
+
+    // Card B transitions: never leaks Card A data, rejects empty/wrong_service/errors cleanly
+    modeB = 'inactive';
+    const resBInactive = await resolvePersonalCardByToken(tokenB);
+    assert.deepEqual(resBInactive, {status: 'inactive_or_suspended'});
+    assert.equal('profile' in resBInactive, false);
+
+    modeB = 'empty';
+    assert.deepEqual(await resolvePersonalCardByToken(tokenB), {status: 'no_public_data'});
+
+    modeB = 'wrong_service';
+    assert.deepEqual(await resolvePersonalCardByToken(tokenB), {status: 'unsupported_service'});
+
+    modeB = 'bad_json';
+    assert.deepEqual(await resolvePersonalCardByToken(tokenB), {status: 'server_unavailable'});
+
+    modeB = 'timeout';
+    assert.deepEqual(await resolvePersonalCardByToken(tokenB), {status: 'timeout'});
+
+    modeB = 'http_500';
+    assert.deepEqual(await resolvePersonalCardByToken(tokenB), {status: 'server_unavailable'});
+
+    // Verify ONLY token_hash was sent upstream
+    assert.ok(upstreamRequests.length >= 2);
+    for (const reqBody of upstreamRequests) {
+      assert.deepEqual(Object.keys(reqBody), ['token_hash']);
+    }
+
+    // Adapter enforces public_visibility === true if server ever includes it
+    const withVisibility = adaptPersonalCardServerProfile({
+      full_name: 'مخفي',
+      email: 'visible@example.com',
+      public_visibility: {full_name: false, email: true},
+    });
+    assert.equal(withVisibility.fullName, null);
+    assert.equal(withVisibility.email, 'visible@example.com');
+
+    assert.deepEqual(
+      adaptPersonalCardResponse({status: 'valid', service_code: 'personal', profile: null}, 200),
+      {status: 'no_public_data'}
+    );
+
+    // Pre-aborted signal throws AbortError cleanly
+    const aborted = new AbortController();
+    aborted.abort();
+    await assert.rejects(() => resolvePersonalCardByToken(tokenA, aborted.signal), {
+      name: 'AbortError',
+    });
+
+    // Zero tokens, hashes, or PII logged
+    const joinedLogs = logs.join('\n');
+    for (const secret of [tokenA, tokenB, hashA, hashB, 'خالد السبيعي', 'owner@example.com']) {
+      assert.equal(joinedLogs.includes(secret), false);
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
+    console.log = originalConsoleLog;
+    console.error = originalConsoleError;
+  }
+});
+

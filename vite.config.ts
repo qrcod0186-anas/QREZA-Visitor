@@ -24,8 +24,17 @@ import {
   onRequestOptions as sessionInvalidateOptions,
   onRequestPost as sessionInvalidatePost,
 } from './functions/api/public/car/session-invalidate';
+import type {QrPublicEnv} from './functions/_lib/qrPublicProxy';
+import {
+  onRequestOptions as qrResolveServiceOptions,
+  onRequestPost as qrResolveServicePost,
+} from './functions/api/public/qr/resolve-service';
+import {
+  onRequestOptions as personalResolveOptions,
+  onRequestPost as personalResolvePost,
+} from './functions/api/public/personal/resolve';
 
-function pagesFunctionsDevBridge(cfEnv: CfEnv): Plugin {
+function pagesFunctionsDevBridge(cfEnv: CfEnv & QrPublicEnv): Plugin {
   return {
     name: 'pages-functions-dev-bridge',
     apply: 'serve',
@@ -45,7 +54,9 @@ function pagesFunctionsDevBridge(cfEnv: CfEnv): Plugin {
           pathname !== '/api/public/car/session/create' &&
           pathname !== '/api/public/car/session/view' &&
           pathname !== '/api/public/car/alert' &&
-          pathname !== '/api/public/car/session-invalidate'
+          pathname !== '/api/public/car/session-invalidate' &&
+          pathname !== '/api/public/qr/resolve-service' &&
+          pathname !== '/api/public/personal/resolve'
         ) {
           next();
           return;
@@ -116,6 +127,22 @@ function pagesFunctionsDevBridge(cfEnv: CfEnv): Plugin {
           } else {
             webResponse = new Response(null, {status: 405});
           }
+        } else if (pathname === '/api/public/qr/resolve-service') {
+          if (method === 'OPTIONS') {
+            webResponse = qrResolveServiceOptions({request: webRequest, env: cfEnv});
+          } else if (method === 'POST') {
+            webResponse = await qrResolveServicePost({request: webRequest, env: cfEnv});
+          } else {
+            webResponse = new Response(null, {status: 405});
+          }
+        } else if (pathname === '/api/public/personal/resolve') {
+          if (method === 'OPTIONS') {
+            webResponse = personalResolveOptions({request: webRequest, env: cfEnv});
+          } else if (method === 'POST') {
+            webResponse = await personalResolvePost({request: webRequest, env: cfEnv});
+          } else {
+            webResponse = new Response(null, {status: 405});
+          }
         } else {
           if (method === 'OPTIONS') {
             webResponse = await sessionInvalidateOptions({request: webRequest, env: cfEnv});
@@ -139,7 +166,7 @@ function pagesFunctionsDevBridge(cfEnv: CfEnv): Plugin {
 
 export default defineConfig(({mode}) => {
   const loaded = loadEnv(mode, process.cwd(), '');
-  const cfEnv: CfEnv = {
+  const cfEnv: CfEnv & QrPublicEnv = {
     SUPABASE_URL: process.env.SUPABASE_URL || loaded.SUPABASE_URL,
     SUPABASE_CAR_PAGE_FUNCTION_URL:
       process.env.SUPABASE_CAR_PAGE_FUNCTION_URL || loaded.SUPABASE_CAR_PAGE_FUNCTION_URL,
@@ -157,6 +184,12 @@ export default defineConfig(({mode}) => {
     SUPABASE_INVALIDATE_CAR_SESSION_FUNCTION_URL:
       process.env.SUPABASE_INVALIDATE_CAR_SESSION_FUNCTION_URL ||
       loaded.SUPABASE_INVALIDATE_CAR_SESSION_FUNCTION_URL,
+    SUPABASE_RESOLVE_QR_SERVICE_FUNCTION_URL:
+      process.env.SUPABASE_RESOLVE_QR_SERVICE_FUNCTION_URL ||
+      loaded.SUPABASE_RESOLVE_QR_SERVICE_FUNCTION_URL,
+    SUPABASE_PERSONAL_CARD_FUNCTION_URL:
+      process.env.SUPABASE_PERSONAL_CARD_FUNCTION_URL ||
+      loaded.SUPABASE_PERSONAL_CARD_FUNCTION_URL,
     SUPABASE_ANON_KEY: process.env.SUPABASE_ANON_KEY || loaded.SUPABASE_ANON_KEY,
     TURNSTILE_SECRET_KEY:
       process.env.TURNSTILE_SECRET_KEY || loaded.TURNSTILE_SECRET_KEY,

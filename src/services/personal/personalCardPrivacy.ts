@@ -224,6 +224,44 @@ function sanitizeWorkingHours(raw: unknown): PersonalWorkingHourEntry[] {
 }
 
 /**
+ * Maps an already server-filtered snake_case profile object into PersonalCardPublicProfile.
+ * Used by personalCardAdapter when the deployed Edge Function has already applied
+ * public_visibility server-side. If rawRow itself contains a public_visibility map,
+ * delegates to sanitizePersonalCardPublicProfile so === true is strictly enforced.
+ */
+export function sanitizeServerFilteredPersonalProfile(
+  rawRow: unknown
+): PersonalCardPublicProfile {
+  if (!isPlainRecord(rawRow)) {
+    return {...EMPTY_PERSONAL_PROFILE, additionalLinks: [], phoneNumbers: [], workingHours: []};
+  }
+
+  if (Object.prototype.hasOwnProperty.call(rawRow, 'public_visibility')) {
+    return sanitizePersonalCardPublicProfile(rawRow, rawRow.public_visibility);
+  }
+
+  return {
+    honorific: cleanText(rawRow.honorific, 40),
+    fullName: cleanText(rawRow.full_name, 120),
+    jobTitle: cleanText(rawRow.job_title, 120),
+    bio: cleanMultilineText(rawRow.bio, 1000),
+    profilePhotoUrl: sanitizePhotoUrl(rawRow.profile_photo_url),
+    officeName: cleanText(rawRow.office_name, 120),
+    workAddress: cleanMultilineText(rawRow.work_address, 300),
+    googleMapsUrl: sanitizeExternalUrl(rawRow.google_maps_url),
+    whatsappUrl: sanitizeExternalUrl(rawRow.whatsapp_url),
+    linkedinUrl: sanitizeExternalUrl(rawRow.linkedin_url),
+    instagramUrl: sanitizeExternalUrl(rawRow.instagram_url),
+    xUrl: sanitizeExternalUrl(rawRow.x_url),
+    email: sanitizeEmail(rawRow.email),
+    websiteUrl: sanitizeExternalUrl(rawRow.website_url),
+    additionalLinks: sanitizeAdditionalLinks(rawRow.additional_links),
+    phoneNumbers: sanitizePhoneNumbers(rawRow.phone_numbers),
+    workingHours: sanitizeWorkingHours(rawRow.working_hours),
+  };
+}
+
+/**
  * Defense-in-depth sanitizer enforcing public_visibility strictly on every field.
  * Always strips internal columns (card_id, owner_user_id, unknown properties).
  */

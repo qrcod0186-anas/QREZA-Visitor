@@ -8,10 +8,11 @@ import type {ServiceCode} from './types/visitor';
 export default function App() {
   const [pathname, setPathname] = useState(() => window.location.pathname);
   const [expiredNotice, setExpiredNotice] = useState(false);
-  const [resolvedService] = useState<ServiceCode | null>(null);
+  const [resolvedService, setResolvedService] = useState<ServiceCode | null>(null);
 
   useEffect(() => {
     const handlePopState = () => {
+      setResolvedService(null);
       setPathname(window.location.pathname);
     };
     window.addEventListener('popstate', handlePopState);
@@ -27,6 +28,7 @@ export default function App() {
       // Ignore history restriction errors
     }
     setExpiredNotice(Boolean(options?.expiredNotice));
+    setResolvedService(null);
     setPathname('/');
     window.scrollTo({top: 0, behavior: 'auto'});
   }, []);
@@ -39,6 +41,7 @@ export default function App() {
       // Ignore history restriction errors
     }
     setExpiredNotice(false);
+    setResolvedService('car');
     setPathname(targetPath);
     window.scrollTo({top: 0, behavior: 'auto'});
   }, []);
@@ -62,19 +65,21 @@ export default function App() {
         <main className="flex-1">
           {route.kind === 'qr' && (
             <ServiceDispatcher
+              key={`qr:${route.token}`}
               mode="qr"
               token={route.token}
-              serviceCode={resolvedService ?? undefined}
               onSessionCreated={navigateToTempSession}
               onNavigateHome={navigateHome}
+              onServiceResolved={setResolvedService}
             />
           )}
           {route.kind === 'view_session' && (
             <ServiceDispatcher
+              key={`view:${route.sessionToken}`}
               mode="view_session"
               sessionToken={route.sessionToken}
-              serviceCode={resolvedService ?? undefined}
               onNavigateHome={navigateHome}
+              onServiceResolved={setResolvedService}
             />
           )}
           {route.kind === 'not_found' && (

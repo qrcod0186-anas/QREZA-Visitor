@@ -3,6 +3,7 @@ import type {ServiceCode} from '../types/visitor';
 import {CarVisitorPage} from './car/CarVisitorPage';
 import {QrSessionLauncher} from './car/QrSessionLauncher';
 import {PersonalCardPage} from './personal/PersonalCardPage';
+import {QrServiceGate} from './qr/QrServiceGate';
 
 type ServiceDispatcherProps =
   | {
@@ -11,18 +12,20 @@ type ServiceDispatcherProps =
       serviceCode?: ServiceCode;
       onSessionCreated: (sessionToken: string) => void;
       onNavigateHome?: (options?: {expiredNotice?: boolean}) => void;
+      onServiceResolved?: (serviceCode: ServiceCode | null) => void;
     }
   | {
       mode: 'view_session';
       sessionToken: string;
       serviceCode?: ServiceCode;
       onNavigateHome?: (options?: {expiredNotice?: boolean}) => void;
+      onServiceResolved?: (serviceCode: ServiceCode | null) => void;
     };
 
 /**
  * Modular entry point for QREZA public visitor services.
- * Service routing must only come from a server/database-verified serviceCode,
- * never from URL query parameters.
+ * Service routing on `/q/:token` must ONLY come from the server-backed
+ * `resolve-qr-service` response (never from hardcoded defaults or URL params).
  */
 export function ServiceDispatcher(props: ServiceDispatcherProps) {
   if (props.serviceCode === 'personal') {
@@ -55,15 +58,25 @@ export function ServiceDispatcher(props: ServiceDispatcherProps) {
     );
   }
 
-  // Unresolved QR routes enter the existing server-backed car launcher, which
-  // strictly verifies services.service_code = 'car' on the server.
   if (props.mode === 'qr') {
+    if (props.serviceCode === 'car') {
+      return (
+        <QrSessionLauncher
+          key={props.token}
+          token={props.token}
+          onSessionCreated={props.onSessionCreated}
+          onNavigateHome={props.onNavigateHome}
+        />
+      );
+    }
+
     return (
-      <QrSessionLauncher
+      <QrServiceGate
         key={props.token}
         token={props.token}
         onSessionCreated={props.onSessionCreated}
         onNavigateHome={props.onNavigateHome}
+        onServiceResolved={props.onServiceResolved}
       />
     );
   }

@@ -3,6 +3,9 @@ export type PersonalCardPageStatus =
   | 'valid'
   | 'invalid_or_not_found'
   | 'inactive_or_suspended'
+  | 'unsupported_service'
+  | 'no_public_data'
+  | 'timeout'
   | 'backend_unavailable'
   | 'server_unavailable';
 
