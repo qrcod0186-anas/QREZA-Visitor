@@ -4383,7 +4383,22 @@ test('LOCAL SIMULATION: car_vehicle_profiles privacy rules, zero profiles fallba
     whatsappPhoneE164: null,
   });
 
-  // Vehicle privacy toggles individually honored -> vehicle: null when all hidden
+  // 10a: Vehicle privacy toggles individually honored -> partial visibility returns null only for hidden fields
+  const partialVehicle = await runSessionProfile({
+    profileRow: {
+      ...baseProfile,
+      show_vehicle_label: true,
+      show_vehicle_color: false,
+      show_plate_hint: false,
+    },
+  });
+  assert.deepEqual(partialVehicle.vehicle, {
+    label: 'تويوتا كامري',
+    color: null,
+    plateHint: null,
+  });
+
+  // 10b: Vehicle privacy toggles individually honored -> vehicle: null when all hidden
   const hiddenVehicle = await runSessionProfile({
     profileRow: {
       ...baseProfile,
@@ -4393,6 +4408,23 @@ test('LOCAL SIMULATION: car_vehicle_profiles privacy rules, zero profiles fallba
     },
   });
   assert.equal(hiddenVehicle.vehicle, null);
+
+  // Invalid E.164 phone/WhatsApp even when show flags are true -> false / null
+  const invalidContacts = await runSessionProfile({
+    profileRow: {
+      ...baseProfile,
+      show_phone: true,
+      contact_phone_e164: '0501112222',
+      show_whatsapp: true,
+      whatsapp_phone_e164: '055-999-8888',
+    },
+  });
+  assert.deepEqual(invalidContacts.contact, {
+    phoneAllowed: false,
+    phoneE164: null,
+    whatsappAllowed: false,
+    whatsappPhoneE164: null,
+  });
 
   // 7a: No car_vehicle_profiles row -> ZERO fallback to profiles.display_name or profiles.phone_e164
   const missingProfileRow = await runSessionProfile({profileRow: null});
