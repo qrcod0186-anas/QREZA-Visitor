@@ -43,6 +43,8 @@ const UI_TEXT = {
     loading: 'جاري التحقق من بيانات الكارت الشخصي...',
     saveContact: 'حفظ جهة الاتصال',
     phonesHeading: 'أرقام الهاتف والتواصل المباشر',
+    whatsappButton: 'تواصل عبر واتساب',
+    whatsappAria: 'فتح محادثة واتساب',
     callLabel: 'اتصال',
     copyPhoneLabel: 'نسخ الرقم',
     locationHeading: 'موقع العمل والمكتب',
@@ -97,6 +99,8 @@ const UI_TEXT = {
     loading: 'Verifying digital card details...',
     saveContact: 'Save Contact',
     phonesHeading: 'Phone Numbers & Direct Contact',
+    whatsappButton: 'Chat on WhatsApp',
+    whatsappAria: 'Open WhatsApp chat',
     callLabel: 'Call',
     copyPhoneLabel: 'Copy number',
     locationHeading: 'Office Location',
@@ -460,20 +464,14 @@ export function PersonalCardPage({
       profile.bio ||
       canExportVCard
   );
+  const hasDirectContact = Boolean(
+    profile.phoneNumbers.length > 0 || profile.whatsappUrl
+  );
   const hasLocation = Boolean(
     profile.officeName || profile.workAddress || profile.googleMapsUrl
   );
 
   const socialItems = [
-    profile.whatsappUrl
-      ? {
-          key: 'whatsapp',
-          label: 'WhatsApp',
-          href: profile.whatsappUrl,
-          icon: <MessageCircle className="h-[18px] w-[18px]" aria-hidden="true" />,
-          external: true,
-        }
-      : null,
     profile.linkedinUrl
       ? {
           key: 'linkedin',
@@ -549,7 +547,7 @@ export function PersonalCardPage({
             {profile.honorific && (
               <span
                 dir="auto"
-                className="mb-2 inline-block rounded-full border border-[rgba(212,175,98,0.24)] bg-[rgba(212,175,98,0.14)] px-3.5 py-[3px] text-[0.78rem] font-bold text-[#E8CD8C]"
+                className="qreza-personal-honorific mb-2 inline-block rounded-full border border-[rgba(212,175,98,0.24)] bg-[rgba(212,175,98,0.14)] px-3.5 py-[3px] text-[0.78rem] font-bold text-[#E8CD8C]"
               >
                 {profile.honorific}
               </span>
@@ -558,7 +556,7 @@ export function PersonalCardPage({
             {profile.fullName && (
               <h1
                 dir="auto"
-                className="mb-1 text-[1.55rem] leading-[1.25] font-extrabold text-[#F2F0EB]"
+                className="qreza-personal-name mb-1 text-[1.55rem] leading-[1.25] font-extrabold text-[#F2F0EB]"
               >
                 {profile.fullName}
               </h1>
@@ -567,7 +565,7 @@ export function PersonalCardPage({
             {profile.jobTitle && (
               <div
                 dir="auto"
-                className="mb-3 text-[0.96rem] font-bold text-[#D4AF62]"
+                className="qreza-personal-role mb-3 text-[0.96rem] font-bold text-[#D4AF62]"
               >
                 {profile.jobTitle}
               </div>
@@ -576,7 +574,7 @@ export function PersonalCardPage({
             {profile.bio && (
               <p
                 dir="auto"
-                className="mx-auto mb-[18px] max-w-[410px] whitespace-pre-line text-[0.86rem] leading-[1.65] text-[#9A968F]"
+                className="qreza-personal-bio mx-auto mb-[18px] max-w-[410px] whitespace-pre-line text-[0.86rem] leading-[1.65] text-[#9A968F]"
               >
                 {profile.bio}
               </p>
@@ -587,7 +585,7 @@ export function PersonalCardPage({
                 <button
                   type="button"
                   onClick={handleDownloadVCard}
-                  className="qreza-gold-btn min-h-[48px] text-[0.94rem] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#E8CD8C]"
+                  className="qreza-gold-btn qreza-personal-cta min-h-[48px] text-[0.94rem] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#E8CD8C]"
                 >
                   <UserPlus
                     className="h-[18px] w-[18px]"
@@ -601,8 +599,8 @@ export function PersonalCardPage({
           </section>
         )}
 
-        {/* 3. PHONE NUMBERS SECTION */}
-        {profile.phoneNumbers.length > 0 && (
+        {/* 3. DIRECT CONTACT SECTION (Phone Numbers & Independent WhatsApp Button) */}
+        {hasDirectContact && (
           <section
             className="qreza-personal-section"
             aria-labelledby="qreza-personal-phones-heading"
@@ -610,10 +608,10 @@ export function PersonalCardPage({
             <div className="mb-3.5 flex items-center justify-between">
               <h2
                 id="qreza-personal-phones-heading"
-                className="inline-flex items-center gap-2.5 text-[1rem] font-extrabold text-[#F2F0EB]"
+                className="qreza-personal-section-title inline-flex items-center gap-2.5 text-[1rem] font-extrabold text-[#F2F0EB]"
               >
                 <Phone
-                  className="h-[19px] w-[19px] text-[#D4AF62]"
+                  className="h-[19px] w-[19px] shrink-0 text-[#D4AF62]"
                   strokeWidth={2.1}
                   aria-hidden="true"
                 />
@@ -631,7 +629,7 @@ export function PersonalCardPage({
                     {entry.label && (
                       <span
                         dir="auto"
-                        className="text-[0.74rem] font-semibold text-[#9A968F]"
+                        className="qreza-personal-phone-label text-[0.74rem] font-semibold text-[#9A968F]"
                       >
                         {entry.label}
                       </span>
@@ -639,7 +637,7 @@ export function PersonalCardPage({
                     <a
                       href={entry.telHref}
                       dir="ltr"
-                      className="truncate text-start text-[0.98rem] font-extrabold tracking-[0.03em] text-[#F2F0EB] hover:text-[#E8CD8C]"
+                      className="qreza-personal-phone-num truncate text-start text-[0.98rem] font-extrabold tracking-[0.03em] text-[#F2F0EB] hover:text-[#E8CD8C]"
                     >
                       {entry.number}
                     </a>
@@ -674,6 +672,23 @@ export function PersonalCardPage({
                   </div>
                 </div>
               ))}
+
+              {profile.whatsappUrl && (
+                <a
+                  href={profile.whatsappUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  aria-label={dict.whatsappAria}
+                  className="qreza-personal-whatsapp-btn"
+                >
+                  <MessageCircle
+                    className="h-[18px] w-[18px] shrink-0"
+                    strokeWidth={2.2}
+                    aria-hidden="true"
+                  />
+                  <span>{dict.whatsappButton}</span>
+                </a>
+              )}
             </div>
           </section>
         )}
@@ -690,10 +705,10 @@ export function PersonalCardPage({
             <div className="mb-3.5 flex items-center justify-between">
               <h2
                 id="qreza-personal-location-heading"
-                className="inline-flex items-center gap-2.5 text-[1rem] font-extrabold text-[#F2F0EB]"
+                className="qreza-personal-section-title inline-flex items-center gap-2.5 text-[1rem] font-extrabold text-[#F2F0EB]"
               >
                 <MapPin
-                  className="h-[19px] w-[19px] text-[#D4AF62]"
+                  className="h-[19px] w-[19px] shrink-0 text-[#D4AF62]"
                   strokeWidth={2.1}
                   aria-hidden="true"
                 />
@@ -713,7 +728,7 @@ export function PersonalCardPage({
                   {profile.officeName && (
                     <div
                       dir="auto"
-                      className="mb-0.5 text-[0.92rem] font-extrabold text-[#F2F0EB]"
+                      className="qreza-personal-location-title mb-0.5 text-[0.92rem] font-extrabold text-[#F2F0EB]"
                     >
                       {profile.officeName}
                     </div>
@@ -721,7 +736,7 @@ export function PersonalCardPage({
                   {profile.workAddress && (
                     <div
                       dir="auto"
-                      className="whitespace-pre-line text-[0.82rem] leading-[1.55] text-[#9A968F]"
+                      className="qreza-personal-location-address whitespace-pre-line text-[0.82rem] leading-[1.55] text-[#9A968F]"
                     >
                       {profile.workAddress}
                     </div>
@@ -784,10 +799,10 @@ export function PersonalCardPage({
             <div className="mb-3.5 flex items-center justify-between">
               <h2
                 id="qreza-personal-social-heading"
-                className="inline-flex items-center gap-2.5 text-[1rem] font-extrabold text-[#F2F0EB]"
+                className="qreza-personal-section-title inline-flex items-center gap-2.5 text-[1rem] font-extrabold text-[#F2F0EB]"
               >
                 <Link2
-                  className="h-[19px] w-[19px] text-[#D4AF62]"
+                  className="h-[19px] w-[19px] shrink-0 text-[#D4AF62]"
                   strokeWidth={2.1}
                   aria-hidden="true"
                 />
@@ -822,10 +837,10 @@ export function PersonalCardPage({
             <div className="mb-3.5 flex items-center justify-between">
               <h2
                 id="qreza-personal-extra-links-heading"
-                className="inline-flex items-center gap-2.5 text-[1rem] font-extrabold text-[#F2F0EB]"
+                className="qreza-personal-section-title inline-flex items-center gap-2.5 text-[1rem] font-extrabold text-[#F2F0EB]"
               >
                 <Link2
-                  className="h-[19px] w-[19px] text-[#D4AF62]"
+                  className="h-[19px] w-[19px] shrink-0 text-[#D4AF62]"
                   strokeWidth={2.1}
                   aria-hidden="true"
                 />

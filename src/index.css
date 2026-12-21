@@ -566,3 +566,183 @@
   transform: translate(-50%, 0);
 }
 
+/* Working Hours Responsive Grid Cards */
+.qreza-personal-hours-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.qreza-personal-hours-grid.is-single {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.qreza-personal-hours-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  text-align: center;
+  background: var(--bg-input);
+  border: 1px solid rgba(212, 175, 98, 0.16);
+  border-radius: 14px;
+  padding: 12px 10px;
+  min-width: 0;
+  transition: border-color 0.2s var(--ease-luxury);
+}
+
+.qreza-personal-hours-card:hover {
+  border-color: rgba(212, 175, 98, 0.36);
+}
+
+.qreza-personal-hours-day {
+  font-size: 0.84rem;
+  font-weight: 700;
+  color: var(--gold-light);
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+.qreza-personal-hours-time {
+  font-size: 0.82rem;
+  font-weight: 700;
+  color: var(--text-primary);
+  direction: ltr;
+  line-height: 1.35;
+  white-space: nowrap;
+}
+
+/* Standalone WhatsApp Direct Contact Button */
+.qreza-personal-whatsapp-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  width: 100%;
+  min-height: 44px;
+  border-radius: 14px;
+  border: 1px solid rgba(78, 159, 114, 0.45);
+  background: rgba(78, 159, 114, 0.14);
+  color: #7ED4A3;
+  font-size: 0.88rem;
+  font-weight: 700;
+  text-decoration: none;
+  padding: 10px 14px;
+  transition:
+    background-color 0.2s var(--ease-luxury),
+    border-color 0.2s var(--ease-luxury),
+    transform 0.2s var(--ease-luxury);
+}
+
+.qreza-personal-whatsapp-btn:hover {
+  background: rgba(78, 159, 114, 0.24);
+  border-color: rgba(78, 159, 114, 0.72);
+  transform: translateY(-1px);
+}
+
+.qreza-personal-whatsapp-btn:active {
+  transform: scale(0.985);
+}
+
+/* Mobile-only Typography & Spacing Tuning (Personal Card scoped) */
+@media (max-width: 639px) {
+  .qreza-personal-hero {
+    margin-top: 16px;
+    padding: 20px 16px 18px;
+  }
+
+  .qreza-personal-avatar-ring {
+    width: 96px;
+    height: 96px;
+    margin-bottom: 12px;
+  }
+
+  .qreza-personal-honorific {
+    font-size: 0.72rem;
+    padding: 2px 11px;
+  }
+
+  .qreza-personal-name {
+    font-size: 1.3rem;
+    line-height: 1.28;
+    overflow-wrap: anywhere;
+  }
+
+  .qreza-personal-role {
+    font-size: 0.86rem;
+    margin-bottom: 10px;
+    overflow-wrap: anywhere;
+  }
+
+  .qreza-personal-bio {
+    font-size: 0.8rem;
+    line-height: 1.6;
+    margin-bottom: 14px;
+  }
+
+  .qreza-personal-cta {
+    min-height: 44px;
+    font-size: 0.86rem;
+  }
+
+  .qreza-personal-section {
+    margin-top: 12px;
+    padding: 14px;
+    border-radius: 18px;
+  }
+
+  .qreza-personal-section-title {
+    font-size: 0.9rem;
+    gap: 8px;
+  }
+
+  .qreza-personal-phone-label {
+    font-size: 0.7rem;
+  }
+
+  .qreza-personal-phone-num {
+    font-size: 0.88rem;
+  }
+
+  .qreza-personal-hours-grid {
+    gap: 8px;
+  }
+
+  .qreza-personal-hours-card {
+    padding: 10px 8px;
+    border-radius: 12px;
+  }
+
+  .qreza-personal-hours-day {
+    font-size: 0.78rem;
+  }
+
+  .qreza-personal-hours-time {
+    font-size: 0.72rem;
+  }
+
+  .qreza-personal-location-title {
+    font-size: 0.85rem;
+    overflow-wrap: anywhere;
+  }
+
+  .qreza-personal-location-address {
+    font-size: 0.76rem;
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+  }
+
+  .qreza-personal-map-btn,
+  .qreza-personal-whatsapp-btn {
+    font-size: 0.8rem;
+    min-height: 42px;
+    padding: 9px 12px;
+  }
+}
+
+@media (max-width: 390px) {
+  .qreza-personal-hours-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

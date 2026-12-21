@@ -79,10 +79,17 @@ import {
   onRequestOptions as qrResolveServiceOptions,
   onRequestPost as qrResolveServicePost,
 } from '../functions/api/public/qr/resolve-service';
+import {createElement} from 'react';
+import {renderToStaticMarkup} from 'react-dom/server';
 import {
   onRequestOptions as personalResolveOptions,
   onRequestPost as personalResolvePost,
 } from '../functions/api/public/personal/resolve';
+import {PersonalCardPage} from '../src/services/personal/PersonalCardPage';
+import {
+  groupWorkingHoursForDisplay,
+  SATURDAY_FIRST_WEEK_ORDER,
+} from '../src/services/personal/PersonalWorkingHoursSection';
 
 const VALID_TOKEN =
   'a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90';
@@ -5645,3 +5652,214 @@ test('personal card whatsapp URL sanitizer accepts valid WhatsApp numbers only a
     assert.equal(sanitizeWhatsAppUrl(invalid), null);
   }
 });
+
+test('personal card working hours grouping follows Saturday-to-Friday order, hides closed days, and groups consecutive identical schedules', () => {
+  assert.deepEqual(SATURDAY_FIRST_WEEK_ORDER, [
+    'saturday',
+    'sunday',
+    'monday',
+    'tuesday',
+    'wednesday',
+    'thursday',
+    'friday',
+  ]);
+
+  // Mandatory Case 1: Sun-Wed 07:00-17:00, Thu/Fri/Sat closed => 1 card: الأحد – الأربعاء
+  const case1Profile = adaptPersonalCardServerProfile({
+    working_hours: {
+      saturday: {open: '07:00', close: '17:00', closed: true},
+      sunday: {open: '07:00', close: '17:00', closed: false},
+      monday: {open: '07:00', close: '17:00', closed: false},
+      tuesday: {open: '07:00', close: '17:00', closed: false},
+      wednesday: {open: '07:00', close: '17:00', closed: false},
+      thursday: {open: '07:00', close: '17:00', closed: true},
+      friday: {open: '07:00', close: '17:00', closed: true},
+    },
+  });
+  const case1Ar = groupWorkingHoursForDisplay(case1Profile.workingHours, 'ar');
+  assert.equal(case1Ar.length, 1);
+  assert.equal(case1Ar[0].label, 'الأحد – الأربعاء');
+  assert.equal(case1Ar[0].timeText, '07:00 AM – 05:00 PM');
+  assert.deepEqual(case1Ar[0].dayKeys, ['sunday', 'monday', 'tuesday', 'wednesday']);
+
+  const case1En = groupWorkingHoursForDisplay(case1Profile.workingHours, 'en');
+  assert.equal(case1En.length, 1);
+  assert.equal(case1En[0].label, 'Sunday – Wednesday');
+  assert.equal(case1En[0].timeText, '07:00 AM – 05:00 PM');
+
+  // Mandatory Case 2: Sun-Mon 07:00-18:00, Tue 08:00-17:00, Wed-Thu 07:00-18:00, Fri/Sat closed => 3 cards
+  const case2Profile = adaptPersonalCardServerProfile({
+    working_hours: {
+      saturday: {closed: true},
+      sunday: {open: '07:00', close: '18:00', closed: false},
+      monday: {open: '07:00', close: '18:00', closed: false},
+      tuesday: {open: '08:00', close: '17:00', closed: false},
+      wednesday: {open: '07:00', close: '18:00', closed: false},
+      thursday: {open: '07:00', close: '18:00', closed: false},
+      friday: {closed: true},
+    },
+  });
+  const case2Ar = groupWorkingHoursForDisplay(case2Profile.workingHours, 'ar');
+  assert.deepEqual(
+    case2Ar.map((c) => ({label: c.label, timeText: c.timeText})),
+    [
+      {label: 'الأحد – الاثنين', timeText: '07:00 AM – 06:00 PM'},
+      {label: 'الثلاثاء', timeText: '08:00 AM – 05:00 PM'},
+      {label: 'الأربعاء – الخميس', timeText: '07:00 AM – 06:00 PM'},
+    ]
+  );
+  const case2En = groupWorkingHoursForDisplay(case2Profile.workingHours, 'en');
+  assert.deepEqual(
+    case2En.map((c) => c.label),
+    ['Sunday – Monday', 'Tuesday', 'Wednesday – Thursday']
+  );
+
+  // Friday -> Saturday must NEVER wrap into a single group even when identical
+  const boundaryProfile = adaptPersonalCardServerProfile({
+    working_hours: {
+      saturday: {open: '09:00', close: '17:00', closed: false},
+      sunday: {closed: true},
+      monday: {closed: true},
+      tuesday: {closed: true},
+      wednesday: {closed: true},
+      thursday: {closed: true},
+      friday: {open: '09:00', close: '17:00', closed: false},
+    },
+  });
+  const boundaryGroups = groupWorkingHoursForDisplay(boundaryProfile.workingHours, 'ar');
+  assert.deepEqual(
+    boundaryGroups.map((c) => c.label),
+    ['السبت', 'الجمعة']
+  );
+
+  // Non-consecutive identical days stay separate
+  const nonConsecutiveProfile = adaptPersonalCardServerProfile({
+    working_hours: {
+      saturday: {open: '09:00', close: '17:00', closed: false},
+      sunday: {closed: true},
+      monday: {open: '09:00', close: '17:00', closed: false},
+      tuesday: {closed: true},
+      wednesday: {open: '09:00', close: '17:00', closed: false},
+    },
+  });
+  assert.deepEqual(
+    groupWorkingHoursForDisplay(nonConsecutiveProfile.workingHours, 'ar').map((c) => c.label),
+    ['السبت', 'الاثنين', 'الأربعاء']
+  );
+
+  // Saturday consecutive with Sunday -> Monday groups cleanly starting Saturday
+  const satStartProfile = adaptPersonalCardServerProfile({
+    working_hours: {
+      monday: {open: '08:00', close: '16:00', closed: false},
+      saturday: {open: '08:00', close: '16:00', closed: false},
+      sunday: {open: '08:00', close: '16:00', closed: false},
+    },
+  });
+  const satStartGroups = groupWorkingHoursForDisplay(satStartProfile.workingHours, 'ar');
+  assert.equal(satStartGroups.length, 1);
+  assert.equal(satStartGroups[0].label, 'السبت – الاثنين');
+
+  // All closed or empty => [] (section completely hidden)
+  const allClosedProfile = adaptPersonalCardServerProfile({
+    working_hours: {
+      saturday: {closed: true},
+      sunday: {closed: true},
+      friday: {closed: true},
+    },
+  });
+  assert.deepEqual(groupWorkingHoursForDisplay(allClosedProfile.workingHours, 'ar'), []);
+  assert.deepEqual(groupWorkingHoursForDisplay([], 'en'), []);
+});
+
+test('personal card page renders standalone WhatsApp button independently without exposing phone number or URL text', () => {
+  // 1. WhatsApp only (no phone numbers): Direct Contact section still renders with icon+label WhatsApp button only
+  const whatsappOnlyProfile = adaptPersonalCardServerProfile({
+    full_name: 'أحمد العتيبي',
+    whatsapp_url: 'https://wa.me/966501234567',
+    working_hours: {
+      saturday: {closed: true},
+      sunday: {open: '07:00', close: '17:00', closed: false},
+      monday: {open: '07:00', close: '17:00', closed: false},
+      tuesday: {open: '07:00', close: '17:00', closed: false},
+      wednesday: {open: '07:00', close: '17:00', closed: false},
+      thursday: {closed: true},
+      friday: {closed: true},
+    },
+  });
+  const whatsappOnlyHtml = renderToStaticMarkup(
+    createElement(PersonalCardPage, {
+      token: VALID_TOKEN,
+      initialStatus: 'valid',
+      initialProfile: whatsappOnlyProfile,
+    })
+  );
+  assert.match(whatsappOnlyHtml, /qreza-personal-whatsapp-btn/);
+  assert.match(whatsappOnlyHtml, /href="https:\/\/wa\.me\/966501234567"/);
+  assert.match(whatsappOnlyHtml, /target="_blank"/);
+  assert.match(whatsappOnlyHtml, /rel="noopener noreferrer"/);
+  assert.match(whatsappOnlyHtml, /تواصل عبر واتساب/);
+  // Must NOT display phone number or wa.me URL as visible button text
+  const btnMatch = whatsappOnlyHtml.match(/<a[^>]*qreza-personal-whatsapp-btn[^>]*>([\s\S]*?)<\/a>/);
+  assert.ok(btnMatch, 'Expected standalone WhatsApp button anchor');
+  assert.doesNotMatch(btnMatch[1], /966501234567/);
+  assert.doesNotMatch(btnMatch[1], /wa\.me/);
+  assert.doesNotMatch(whatsappOnlyHtml, /href="tel:/);
+  // Also confirms closed days are omitted and Case 1 grouped card renders cleanly
+  assert.match(whatsappOnlyHtml, /الأحد – الأربعاء/);
+  assert.doesNotMatch(whatsappOnlyHtml, /إجازة أسبوعية/);
+  assert.match(whatsappOnlyHtml, /qreza-personal-hours-grid is-single/);
+
+  // 2. Phone numbers only (no valid WhatsApp): no WhatsApp button rendered
+  const phoneOnlyProfile = adaptPersonalCardServerProfile({
+    full_name: 'أحمد العتيبي',
+    phone_numbers: [{label: 'الجوال', number: '+966551112222'}],
+  });
+  const phoneOnlyHtml = renderToStaticMarkup(
+    createElement(PersonalCardPage, {
+      token: VALID_TOKEN,
+      initialStatus: 'valid',
+      initialProfile: phoneOnlyProfile,
+    })
+  );
+  assert.match(phoneOnlyHtml, /href="tel:\+966551112222"/);
+  assert.doesNotMatch(phoneOnlyHtml, /qreza-personal-whatsapp-btn/);
+  assert.doesNotMatch(phoneOnlyHtml, /تواصل عبر واتساب/);
+
+  // 3. Both phone numbers and WhatsApp: both render inside Direct Contact, WhatsApp NOT duplicated in social links
+  const bothProfile = adaptPersonalCardServerProfile({
+    full_name: 'أحمد العتيبي',
+    phone_numbers: [{label: 'الجوال', number: '+966551112222'}],
+    whatsapp_url: 'https://wa.me/966501234567',
+    linkedin_url: 'https://linkedin.com/in/example',
+  });
+  const bothHtml = renderToStaticMarkup(
+    createElement(PersonalCardPage, {
+      token: VALID_TOKEN,
+      initialStatus: 'valid',
+      initialProfile: bothProfile,
+    })
+  );
+  assert.match(bothHtml, /href="tel:\+966551112222"/);
+  const waLinks = bothHtml.match(/href="https:\/\/wa\.me\/966501234567"/g) ?? [];
+  assert.equal(waLinks.length, 1);
+
+  // 4. All closed working hours: entire Working Hours section omitted
+  const closedHoursProfile = adaptPersonalCardServerProfile({
+    full_name: 'أحمد العتيبي',
+    working_hours: {
+      friday: {closed: true},
+      saturday: {closed: true},
+    },
+  });
+  const closedHoursHtml = renderToStaticMarkup(
+    createElement(PersonalCardPage, {
+      token: VALID_TOKEN,
+      initialStatus: 'valid',
+      initialProfile: closedHoursProfile,
+    })
+  );
+  assert.doesNotMatch(closedHoursHtml, /qreza-personal-hours-heading/);
+  assert.doesNotMatch(closedHoursHtml, /مواعيد العمل/);
+  assert.doesNotMatch(closedHoursHtml, /إجازة أسبوعية/);
+});
+
