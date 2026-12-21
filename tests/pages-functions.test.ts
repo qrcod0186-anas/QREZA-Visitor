@@ -63,10 +63,13 @@ import {
 import {
   buildPersonalCardVCard,
   canExportPersonalVCard,
+  getLocalizedWeekdayName,
+  getLocalizedWorkingHourTime,
   hasAnyVisiblePersonalContent,
   isPublicFieldVisible,
   parseServerServiceCode,
   sanitizePersonalCardPublicProfile,
+  sanitizeWhatsAppUrl,
 } from '../src/services/personal/personalCardPrivacy';
 import {
   adaptQrServiceResponse,
@@ -5019,7 +5022,16 @@ test('personal card: public_visibility strictly enforces === true, {} hides all 
     label: null,
     telHref: 'tel:+966559876543',
   });
-  assert.deepEqual(partial.workingHours, [{day: 'الأحد - الخميس', hours: '9:00 ص - 5:00 م'}]);
+  assert.deepEqual(partial.workingHours, [
+    {
+      day: 'الأحد - الخميس',
+      dayKey: null,
+      hours: '9:00 ص - 5:00 م',
+      open: null,
+      close: null,
+      isClosed: false,
+    },
+  ]);
   assert.deepEqual(partial.additionalLinks, [
     {label: 'الملف التعريفي', url: 'https://example.com/profile'},
   ]);
@@ -5073,7 +5085,16 @@ test('personal card: sanitizes unsafe URLs, enforces HTTPS photo URLs, and suppo
   assert.deepEqual(sanitized.additionalLinks, [
     {label: 'ناقص', url: 'https://valid.example.com/'},
   ]);
-  assert.deepEqual(sanitized.workingHours, [{day: 'الأحد', hours: '9 - 5'}]);
+  assert.deepEqual(sanitized.workingHours, [
+    {
+      day: 'الأحد',
+      dayKey: 'sunday',
+      hours: '9 - 5',
+      open: null,
+      close: null,
+      isClosed: false,
+    },
+  ]);
 });
 
 test('personal card: UTF-8 Arabic vCard 3.0 includes only visible fields, escapes RFC 2426 characters, and returns null when empty', () => {
@@ -5436,7 +5457,16 @@ test('phase 4: get-personal-card-page proxy, adapter, unsafe URL filtering, empt
       {label: 'رابط آمن', url: 'https://example.com/deck'},
     ]);
     assert.equal(resA.profile.phoneNumbers.length, 2);
-    assert.deepEqual(resA.profile.workingHours, [{day: 'الأحد - الخميس', hours: '9:00 - 17:00'}]);
+    assert.deepEqual(resA.profile.workingHours, [
+      {
+        day: 'الأحد - الخميس',
+        dayKey: null,
+        hours: '9:00 - 17:00',
+        open: null,
+        close: null,
+        isClosed: false,
+      },
+    ]);
 
     const serializedA = JSON.stringify(resA);
     assert.equal(serializedA.includes('secret-card-id-123'), false);
@@ -5505,3 +5535,113 @@ test('phase 4: get-personal-card-page proxy, adapter, unsafe URL filtering, empt
   }
 });
 
+test('personal card working hours: parses {open, close, closed} JSON object for all 7 days, orders Sunday-Saturday, handles partial/closed/empty/hidden/stringified, and localizes AR/EN', () => {
+  // 1. All 7 days in scrambled order -> ordered strictly Sunday through Saturday
+  const fullWeekPayload = {
+    friday: {open: '09:00', close: '17:00', closed: true},
+    wednesday: {open: '09:00', close: '18:00', closed: false},
+    saturday: {open: '11:00', close: '15:00'}, // omitted closed flag => OPEN, never treated as holiday
+    sunday: {open: '09:00:00', close: '17:30:00', closed: false},
+    tuesday: {open: '08:30', close: '16:30', closed: false},
+    monday: {open: '09:00', close: '18:00', closed: false},
+    thursday: {open: '09:00', close: '16:00', closed: false},
+  };
+
+  const fullProfile = adaptPersonalCardServerProfile({
+    full_name: 'اختبار',
+    working_hours: fullWeekPayload,
+  });
+
+  assert.deepEqual(
+    fullProfile.workingHours.map((entry) => entry.dayKey),
+    ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday']
+  );
+
+  // Arabic & English labels and times
+  assert.equal(getLocalizedWeekdayName(fullProfile.workingHours[0], 'ar'), 'الأحد');
+  assert.equal(getLocalizedWeekdayName(fullProfile.workingHours[0], 'en'), 'Sunday');
+  assert.equal(getLocalizedWorkingHourTime(fullProfile.workingHours[0], 'ar'), '09:00 AM – 05:30 PM');
+  assert.equal(getLocalizedWorkingHourTime(fullProfile.workingHours[0], 'en'), '09:00 AM – 05:30 PM');
+
+  // Friday explicitly closed => closed in both AR/EN
+  assert.equal(fullProfile.workingHours[5].isClosed, true);
+  assert.equal(getLocalizedWeekdayName(fullProfile.workingHours[5], 'ar'), 'الجمعة');
+  assert.equal(getLocalizedWorkingHourTime(fullProfile.workingHours[5], 'ar'), 'إجازة أسبوعية');
+  assert.equal(getLocalizedWorkingHourTime(fullProfile.workingHours[5], 'en'), 'Closed');
+
+  // Saturday omitted `closed` flag with valid open/close => OPEN!
+  assert.equal(fullProfile.workingHours[6].isClosed, false);
+  assert.equal(getLocalizedWorkingHourTime(fullProfile.workingHours[6], 'en'), '11:00 AM – 03:00 PM');
+
+  // 2. Partial days only (also works if upstream sends stringified JSON)
+  const partialProfile = adaptPersonalCardServerProfile({
+    working_hours: JSON.stringify({
+      thursday: {open: '10:00', close: '14:00', closed: false},
+      sunday: {open: '09:00', close: '17:00', closed: false},
+    }),
+  });
+  assert.deepEqual(
+    partialProfile.workingHours.map((entry) => entry.dayKey),
+    ['sunday', 'thursday']
+  );
+
+  // 3. Closed days only (without open/close)
+  const closedOnly = adaptPersonalCardServerProfile({
+    working_hours: {
+      friday: {closed: true},
+    },
+  });
+  assert.equal(closedOnly.workingHours.length, 1);
+  assert.equal(closedOnly.workingHours[0].isClosed, true);
+  assert.equal(closedOnly.workingHours[0].dayKey, 'friday');
+
+  // 4. Empty / missing / invalid working_hours => [] (hides section completely)
+  for (const invalidHours of [
+    null,
+    undefined,
+    {},
+    [],
+    '',
+    'not-json',
+    {sunday: {}},
+    {sunday: {open: '', close: '', closed: false}},
+    {sunday: {open: 'invalid', close: '25:99', closed: false}},
+  ]) {
+    const p = adaptPersonalCardServerProfile({working_hours: invalidHours});
+    assert.deepEqual(p.workingHours, []);
+  }
+
+  // 5. Valid working_hours but hidden in public_visibility => []
+  const hiddenByPrivacy = sanitizePersonalCardPublicProfile(
+    {
+      full_name: 'اختبار',
+      working_hours: fullWeekPayload,
+    },
+    {
+      full_name: true,
+      working_hours: false,
+    }
+  );
+  assert.deepEqual(hiddenByPrivacy.workingHours, []);
+});
+
+test('personal card whatsapp URL sanitizer accepts valid WhatsApp numbers only and rejects empty or unrelated links', () => {
+  assert.equal(sanitizeWhatsAppUrl('https://wa.me/966501234567'), 'https://wa.me/966501234567');
+  assert.equal(
+    sanitizeWhatsAppUrl('https://api.whatsapp.com/send?phone=+966501234567'),
+    'https://wa.me/966501234567'
+  );
+  assert.equal(sanitizeWhatsAppUrl('+966 50 123 4567'), 'https://wa.me/966501234567');
+
+  for (const invalid of [
+    '',
+    'https://wa.me/',
+    'https://wa.me/123',
+    'https://example.com/966501234567',
+    'http://wa.me/966501234567',
+    'javascript:alert(1)',
+    'not-a-url',
+  ]) {
+    assert.equal(sanitizeWhatsAppUrl(invalid), null);
+  }
+});

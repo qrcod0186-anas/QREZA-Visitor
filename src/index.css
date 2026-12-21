@@ -370,3 +370,199 @@
     scroll-behavior: auto !important;
   }
 }
+
+/* Scoped Personal Card (Executive Digital Card) styles matching reference HTML */
+.qreza-personal-lang-btn {
+  position: absolute;
+  top: 20px;
+  inset-inline-start: 0;
+  background: var(--bg-card);
+  border: 1px solid rgba(212, 175, 98, 0.24);
+  color: var(--gold-light);
+  font-family: "Plus Jakarta Sans", "Tajawal", sans-serif;
+  font-size: 0.76rem;
+  font-weight: 700;
+  padding: 6px 12px;
+  border-radius: var(--radius-full);
+  cursor: pointer;
+  transition: all 0.25s var(--ease-luxury);
+}
+
+.qreza-personal-lang-btn:hover {
+  background: var(--gold-muted);
+  border-color: var(--gold-primary);
+}
+
+.qreza-personal-hero {
+  margin-top: 22px;
+  background: linear-gradient(160deg, #211F1B 0%, #171717 100%);
+  border: 1px solid rgba(212, 175, 98, 0.24);
+  border-radius: 22px;
+  padding: 26px 20px 22px;
+  text-align: center;
+  box-shadow: 0 14px 36px -8px rgba(0, 0, 0, 0.72), 0 0 42px -10px rgba(212, 175, 98, 0.22);
+  position: relative;
+  overflow: hidden;
+}
+
+.qreza-personal-hero::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 18%;
+  right: 18%;
+  height: 1.5px;
+  background: linear-gradient(90deg, transparent, var(--gold-primary), transparent);
+  opacity: 0.85;
+}
+
+.qreza-personal-avatar-ring {
+  width: 112px;
+  height: 112px;
+  margin: 0 auto 14px;
+  border-radius: 50%;
+  padding: 3px;
+  background: linear-gradient(
+    135deg,
+    var(--gold-light) 0%,
+    var(--gold-primary) 50%,
+    rgba(212, 175, 98, 0.25) 100%
+  );
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.65), 0 0 24px rgba(212, 175, 98, 0.2);
+}
+
+.qreza-personal-avatar-inner {
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  background: #141414;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.qreza-personal-section {
+  margin-top: 16px;
+  background: var(--bg-card);
+  border: 1px solid var(--border-subtle);
+  border-radius: 22px;
+  padding: 18px;
+  box-shadow: 0 14px 36px -8px rgba(0, 0, 0, 0.72);
+}
+
+.qreza-personal-icon-btn {
+  width: 38px;
+  height: 38px;
+  border-radius: var(--radius-sm);
+  border: 1px solid rgba(212, 175, 98, 0.24);
+  background: rgba(212, 175, 98, 0.08);
+  color: var(--gold-light);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  text-decoration: none;
+  cursor: pointer;
+  transition: all 0.2s var(--ease-luxury);
+}
+
+.qreza-personal-icon-btn:hover {
+  background: linear-gradient(135deg, var(--gold-light) 0%, var(--gold-primary) 100%);
+  color: var(--text-on-gold);
+  transform: translateY(-1px);
+}
+
+.qreza-personal-social-tile {
+  width: 52px;
+  height: 52px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--bg-input);
+  border: 1px solid rgba(212, 175, 98, 0.24);
+  border-radius: var(--radius-md);
+  text-decoration: none;
+  color: var(--gold-primary);
+  transition: all 0.22s var(--ease-luxury);
+}
+
+.qreza-personal-social-tile:hover {
+  border-color: rgba(212, 175, 98, 0.58);
+  background: linear-gradient(135deg, var(--gold-light) 0%, var(--gold-primary) 100%);
+  color: var(--text-on-gold);
+  transform: translateY(-2px);
+  box-shadow: 0 8px 18px rgba(212, 175, 98, 0.25);
+}
+
+.qreza-personal-location-box {
+  background: var(--bg-input);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  position: relative;
+  overflow: hidden;
+}
+
+.qreza-personal-location-box::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background-image:
+    radial-gradient(circle at 85% 20%, rgba(212, 175, 98, 0.08) 0%, transparent 55%),
+    linear-gradient(rgba(255, 255, 255, 0.02) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(255, 255, 255, 0.02) 1px, transparent 1px);
+  background-size: 100% 100%, 18px 18px, 18px 18px;
+  pointer-events: none;
+}
+
+.qreza-personal-map-btn {
+  background: rgba(212, 175, 98, 0.12);
+  border: 1px solid rgba(212, 175, 98, 0.58);
+  color: var(--gold-light);
+  border-radius: var(--radius-sm);
+  padding: 10px 14px;
+  font-family: inherit;
+  font-size: 0.84rem;
+  font-weight: 700;
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  transition: all 0.2s var(--ease-luxury);
+}
+
+.qreza-personal-map-btn:hover {
+  background: linear-gradient(135deg, var(--gold-light) 0%, var(--gold-primary) 100%);
+  color: var(--text-on-gold);
+}
+
+.qreza-personal-toast {
+  position: fixed;
+  bottom: 22px;
+  left: 50%;
+  transform: translate(-50%, 140%);
+  background: linear-gradient(135deg, #25221B 0%, #181818 100%);
+  border: 1px solid rgba(212, 175, 98, 0.58);
+  color: var(--text-primary);
+  padding: 11px 18px;
+  border-radius: var(--radius-full);
+  font-size: 0.85rem;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  box-shadow: 0 14px 34px rgba(0, 0, 0, 0.85);
+  z-index: 80;
+  transition: transform 0.35s var(--ease-luxury);
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.qreza-personal-toast.is-visible {
+  transform: translate(-50%, 0);
+}
+

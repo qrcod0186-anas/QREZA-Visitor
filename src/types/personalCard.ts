@@ -20,9 +20,22 @@ export interface PersonalAdditionalLink {
   url: string;
 }
 
+export type PersonalWeekdayKey =
+  | 'sunday'
+  | 'monday'
+  | 'tuesday'
+  | 'wednesday'
+  | 'thursday'
+  | 'friday'
+  | 'saturday';
+
 export interface PersonalWorkingHourEntry {
   day: string;
+  dayKey: PersonalWeekdayKey | null;
   hours: string;
+  open: string | null;
+  close: string | null;
+  isClosed: boolean;
 }
 
 export interface PersonalCardVisibilityMap {

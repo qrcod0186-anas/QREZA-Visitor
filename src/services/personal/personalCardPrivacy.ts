@@ -2,6 +2,7 @@ import type {
   PersonalAdditionalLink,
   PersonalCardPublicProfile,
   PersonalPhoneEntry,
+  PersonalWeekdayKey,
   PersonalWorkingHourEntry,
 } from '../../types/personalCard';
 import type {ServiceCode} from '../../types/visitor';
@@ -191,35 +192,337 @@ function sanitizeAdditionalLinks(raw: unknown): PersonalAdditionalLink[] {
   return out;
 }
 
+const WEEKDAY_ORDER: readonly PersonalWeekdayKey[] = [
+  'sunday',
+  'monday',
+  'tuesday',
+  'wednesday',
+  'thursday',
+  'friday',
+  'saturday',
+];
+
+const WEEKDAY_INDEX = new Map<PersonalWeekdayKey, number>(
+  WEEKDAY_ORDER.map((day, index) => [day, index])
+);
+
+const WEEKDAY_LABELS: Record<PersonalWeekdayKey, {ar: string; en: string}> = {
+  sunday: {ar: 'الأحد', en: 'Sunday'},
+  monday: {ar: 'الاثنين', en: 'Monday'},
+  tuesday: {ar: 'الثلاثاء', en: 'Tuesday'},
+  wednesday: {ar: 'الأربعاء', en: 'Wednesday'},
+  thursday: {ar: 'الخميس', en: 'Thursday'},
+  friday: {ar: 'الجمعة', en: 'Friday'},
+  saturday: {ar: 'السبت', en: 'Saturday'},
+};
+
+const WEEKDAY_ALIASES: Record<string, PersonalWeekdayKey> = {
+  sun: 'sunday',
+  sunday: 'sunday',
+  الأحد: 'sunday',
+  الاحد: 'sunday',
+  أحد: 'sunday',
+  احد: 'sunday',
+  mon: 'monday',
+  monday: 'monday',
+  الاثنين: 'monday',
+  الإثنين: 'monday',
+  اثنين: 'monday',
+  إثنين: 'monday',
+  tue: 'tuesday',
+  tues: 'tuesday',
+  tuesday: 'tuesday',
+  الثلاثاء: 'tuesday',
+  ثلاثاء: 'tuesday',
+  wed: 'wednesday',
+  wednesday: 'wednesday',
+  الأربعاء: 'wednesday',
+  الاربعاء: 'wednesday',
+  أربعاء: 'wednesday',
+  اربعاء: 'wednesday',
+  thu: 'thursday',
+  thur: 'thursday',
+  thurs: 'thursday',
+  thursday: 'thursday',
+  الخميس: 'thursday',
+  خميس: 'thursday',
+  fri: 'friday',
+  friday: 'friday',
+  الجمعة: 'friday',
+  الجمعه: 'friday',
+  جمعة: 'friday',
+  جمعه: 'friday',
+  sat: 'saturday',
+  saturday: 'saturday',
+  السبت: 'saturday',
+  سبت: 'saturday',
+};
+
+const TIME_24H_REGEX = /^([01]?\d|2[0-3]):([0-5]\d)(?::[0-5]\d)?$/;
+const TIME_12H_REGEX = /^(0?[1-9]|1[0-2]):([0-5]\d)\s*(AM|PM)$/i;
+const CLOSED_TEXT_VALUES = new Set([
+  'closed',
+  'off',
+  'day off',
+  'holiday',
+  'مغلق',
+  'إجازة',
+  'اجازة',
+  'إجازة أسبوعية',
+  'اجازة اسبوعية',
+  'عطلة',
+]);
+
+export function resolveWeekdayKey(rawDay: string): PersonalWeekdayKey | null {
+  const normalized = rawDay.replace(CONTROL_CHARS_REGEX, '').trim().toLowerCase();
+  return WEEKDAY_ALIASES[normalized] ?? null;
+}
+
+export function getLocalizedWeekdayName(
+  entry: PersonalWorkingHourEntry,
+  lang: 'ar' | 'en'
+): string {
+  if (entry.dayKey) {
+    return WEEKDAY_LABELS[entry.dayKey][lang];
+  }
+  return entry.day;
+}
+
+function normalizeTimeValue(raw: unknown): string | null {
+  const cleaned = cleanText(raw, 20);
+  if (!cleaned) {
+    return null;
+  }
+  const match24 = TIME_24H_REGEX.exec(cleaned);
+  if (match24) {
+    const hours = String(Number(match24[1])).padStart(2, '0');
+    return `${hours}:${match24[2]}`;
+  }
+  const match12 = TIME_12H_REGEX.exec(cleaned);
+  if (match12) {
+    const hours = String(Number(match12[1])).padStart(2, '0');
+    const period = match12[3].toUpperCase();
+    return `${hours}:${match12[2]} ${period}`;
+  }
+  return null;
+}
+
+export function formatTimeDisplay(rawTime: string): string {
+  const match24 = TIME_24H_REGEX.exec(rawTime.trim());
+  if (match24) {
+    const hour24 = Number(match24[1]);
+    const minute = match24[2];
+    const period = hour24 >= 12 ? 'PM' : 'AM';
+    const hour12 = hour24 % 12 === 0 ? 12 : hour24 % 12;
+    return `${String(hour12).padStart(2, '0')}:${minute} ${period}`;
+  }
+  return rawTime.trim();
+}
+
+export function getLocalizedWorkingHourTime(
+  entry: PersonalWorkingHourEntry,
+  lang: 'ar' | 'en'
+): string {
+  if (entry.isClosed) {
+    return lang === 'ar' ? 'إجازة أسبوعية' : 'Closed';
+  }
+  if (entry.open && entry.close) {
+    return `${formatTimeDisplay(entry.open)} – ${formatTimeDisplay(entry.close)}`;
+  }
+  return entry.hours;
+}
+
+/**
+ * Accepts only valid WhatsApp links containing a phone number (7-15 digits)
+ * or raw valid phone numbers converted safely to https://wa.me/<digits>.
+ */
+export function sanitizeWhatsAppUrl(raw: unknown): string | null {
+  if (typeof raw !== 'string') {
+    return null;
+  }
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 512) {
+    return null;
+  }
+
+  // Raw phone number support if backend ever sends E.164/digits directly
+  if (PHONE_CHARS_REGEX.test(trimmed)) {
+    const digits = trimmed.replace(/\D/g, '');
+    if (/^[1-9]\d{6,14}$/.test(digits)) {
+      return `https://wa.me/${digits}`;
+    }
+    return null;
+  }
+
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return null;
+  }
+
+  if (parsed.protocol !== 'https:') {
+    return null;
+  }
+
+  const host = parsed.hostname.toLowerCase();
+  if (host === 'wa.me') {
+    const pathDigits = parsed.pathname.replace(/^\/+/, '').replace(/\/+$/, '');
+    if (!/^[1-9]\d{6,14}$/.test(pathDigits)) {
+      return null;
+    }
+    return `https://wa.me/${pathDigits}`;
+  }
+
+  if (host === 'api.whatsapp.com' || host === 'web.whatsapp.com') {
+    const phoneParam = parsed.searchParams.get('phone')?.replace(/\D/g, '') ?? '';
+    if (!/^[1-9]\d{6,14}$/.test(phoneParam)) {
+      return null;
+    }
+    return `https://wa.me/${phoneParam}`;
+  }
+
+  return null;
+}
+
+function buildWorkingHourEntry(
+  rawDay: unknown,
+  rawValue: unknown
+): PersonalWorkingHourEntry | null {
+  const cleanedDay = cleanText(rawDay, 60);
+  if (!cleanedDay) {
+    return null;
+  }
+  const dayKey = resolveWeekdayKey(cleanedDay);
+  const canonicalDayLabel = dayKey ? WEEKDAY_LABELS[dayKey].ar : cleanedDay;
+
+  // Object shape: { open: "09:00", close: "18:00", closed: false }
+  if (isPlainRecord(rawValue)) {
+    const isClosedExplicit = rawValue.closed === true;
+    const open = normalizeTimeValue(rawValue.open ?? rawValue.from ?? rawValue.start);
+    const close = normalizeTimeValue(rawValue.close ?? rawValue.to ?? rawValue.end);
+
+    if (isClosedExplicit) {
+      return {
+        day: canonicalDayLabel,
+        dayKey,
+        hours: 'Closed',
+        open: null,
+        close: null,
+        isClosed: true,
+      };
+    }
+
+    if (open && close) {
+      return {
+        day: canonicalDayLabel,
+        dayKey,
+        hours: `${formatTimeDisplay(open)} – ${formatTimeDisplay(close)}`,
+        open,
+        close,
+        isClosed: false,
+      };
+    }
+
+    // Legacy nested string value inside object (e.g. { hours: "09:00 - 17:00" })
+    const legacyHours = cleanText(rawValue.hours ?? rawValue.value ?? rawValue.time, 80);
+    if (legacyHours) {
+      const closedByText = CLOSED_TEXT_VALUES.has(legacyHours.toLowerCase());
+      return {
+        day: canonicalDayLabel,
+        dayKey,
+        hours: closedByText ? 'Closed' : legacyHours,
+        open: null,
+        close: null,
+        isClosed: closedByText,
+      };
+    }
+
+    return null;
+  }
+
+  // String shape: "09:00 - 17:00" or "Closed" / "إجازة أسبوعية"
+  const stringHours = cleanText(rawValue, 80);
+  if (!stringHours) {
+    return null;
+  }
+
+  const closedByText = CLOSED_TEXT_VALUES.has(stringHours.toLowerCase());
+  return {
+    day: canonicalDayLabel,
+    dayKey,
+    hours: closedByText ? 'Closed' : stringHours,
+    open: null,
+    close: null,
+    isClosed: closedByText,
+  };
+}
+
+function sortWorkingHours(entries: PersonalWorkingHourEntry[]): PersonalWorkingHourEntry[] {
+  return [...entries].sort((a, b) => {
+    const idxA = a.dayKey ? (WEEKDAY_INDEX.get(a.dayKey) ?? 99) : 99;
+    const idxB = b.dayKey ? (WEEKDAY_INDEX.get(b.dayKey) ?? 99) : 99;
+    return idxA - idxB;
+  });
+}
+
 function sanitizeWorkingHours(raw: unknown): PersonalWorkingHourEntry[] {
-  if (Array.isArray(raw)) {
-    const out: PersonalWorkingHourEntry[] = [];
-    for (const item of raw) {
-      if (out.length >= 14 || !isPlainRecord(item)) {
+  let candidate: unknown = raw;
+
+  // Handle stringified JSON safely in case upstream returns JSON text
+  if (typeof candidate === 'string') {
+    const trimmed = candidate.trim();
+    if (!trimmed.startsWith('{') && !trimmed.startsWith('[')) {
+      return [];
+    }
+    try {
+      candidate = JSON.parse(trimmed);
+    } catch {
+      return [];
+    }
+  }
+
+  const entries: PersonalWorkingHourEntry[] = [];
+  const seenKeys = new Set<string>();
+
+  if (Array.isArray(candidate)) {
+    for (const item of candidate) {
+      if (entries.length >= 14 || !isPlainRecord(item)) {
         continue;
       }
-      const day = cleanText(item.day ?? item.label, 60);
-      const hours = cleanText(item.hours ?? item.value ?? item.time, 80);
-      if (day && hours) {
-        out.push({day, hours});
+      const entry = buildWorkingHourEntry(item.day ?? item.label ?? item.key, item);
+      if (!entry) {
+        continue;
       }
+      const dedupeKey = entry.dayKey ?? entry.day.toLowerCase();
+      if (seenKeys.has(dedupeKey)) {
+        continue;
+      }
+      seenKeys.add(dedupeKey);
+      entries.push(entry);
     }
-    return out;
+    return sortWorkingHours(entries);
   }
-  if (isPlainRecord(raw)) {
-    const out: PersonalWorkingHourEntry[] = [];
-    for (const [k, v] of Object.entries(raw)) {
-      if (out.length >= 14) {
+
+  if (isPlainRecord(candidate)) {
+    for (const [key, value] of Object.entries(candidate)) {
+      if (entries.length >= 14) {
         break;
       }
-      const day = cleanText(k, 60);
-      const hours = cleanText(v, 80);
-      if (day && hours) {
-        out.push({day, hours});
+      const entry = buildWorkingHourEntry(key, value);
+      if (!entry) {
+        continue;
       }
+      const dedupeKey = entry.dayKey ?? entry.day.toLowerCase();
+      if (seenKeys.has(dedupeKey)) {
+        continue;
+      }
+      seenKeys.add(dedupeKey);
+      entries.push(entry);
     }
-    return out;
+    return sortWorkingHours(entries);
   }
+
   return [];
 }
 
@@ -249,7 +552,7 @@ export function sanitizeServerFilteredPersonalProfile(
     officeName: cleanText(rawRow.office_name, 120),
     workAddress: cleanMultilineText(rawRow.work_address, 300),
     googleMapsUrl: sanitizeExternalUrl(rawRow.google_maps_url),
-    whatsappUrl: sanitizeExternalUrl(rawRow.whatsapp_url),
+    whatsappUrl: sanitizeWhatsAppUrl(rawRow.whatsapp_url),
     linkedinUrl: sanitizeExternalUrl(rawRow.linkedin_url),
     instagramUrl: sanitizeExternalUrl(rawRow.instagram_url),
     xUrl: sanitizeExternalUrl(rawRow.x_url),
@@ -302,7 +605,7 @@ export function sanitizePersonalCardPublicProfile(
       ? sanitizeExternalUrl(rawRow.google_maps_url)
       : null,
     whatsappUrl: isPublicFieldVisible(visibility, 'whatsapp_url')
-      ? sanitizeExternalUrl(rawRow.whatsapp_url)
+      ? sanitizeWhatsAppUrl(rawRow.whatsapp_url)
       : null,
     linkedinUrl: isPublicFieldVisible(visibility, 'linkedin_url')
       ? sanitizeExternalUrl(rawRow.linkedin_url)

@@ -57,12 +57,14 @@ export default function App() {
     );
   }
 
+  const isPersonalCard = resolvedService === 'personal';
+
   return (
     <div className="qreza-page-wrap">
       <div className="qreza-app-shell">
-        <VisitorHeader />
+        {!isPersonalCard && <VisitorHeader />}
 
-        <main className="flex-1">
+        <main className="flex flex-1 flex-col">
           {route.kind === 'qr' && (
             <ServiceDispatcher
               key={`qr:${route.token}`}
@@ -87,21 +89,19 @@ export default function App() {
           )}
         </main>
 
-        <footer className="mt-8 border-t border-[rgba(255,255,255,0.06)] pt-5 text-center">
-          <div className="font-brand text-[1.05rem] font-bold text-[#D4AF62]">
-            QREZA
-          </div>
-          <div className="font-en mt-1 text-[0.72rem] uppercase text-[#9A968F]">
-            {resolvedService === 'personal'
-              ? 'Smart Executive Identity'
-              : 'Smart Vehicle Communication'}
-          </div>
-          <p className="mt-2.5 text-[0.72rem] text-[#6E6A63]">
-            {resolvedService === 'personal'
-              ? 'بطاقة هوية رقمية عبر منصة QREZA — تُعرض البيانات المصرح بها فقط'
-              : 'التواصل يتم بخصوصية تامة عبر منصة QREZA دون كشف بيانات الزائر'}
-          </p>
-        </footer>
+        {!isPersonalCard && (
+          <footer className="mt-8 border-t border-[rgba(255,255,255,0.06)] pt-5 text-center">
+            <div className="font-brand text-[1.05rem] font-bold text-[#D4AF62]">
+              QREZA
+            </div>
+            <div className="font-en mt-1 text-[0.72rem] uppercase text-[#9A968F]">
+              Smart Vehicle Communication
+            </div>
+            <p className="mt-2.5 text-[0.72rem] text-[#6E6A63]">
+              التواصل يتم بخصوصية تامة عبر منصة QREZA دون كشف بيانات الزائر
+            </p>
+          </footer>
+        )}
       </div>
     </div>
   );

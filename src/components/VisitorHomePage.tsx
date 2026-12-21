@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import {useEffect, useState} from 'react';
 import {CarHeroArtwork} from '../services/car/CarHeroArtwork';
+import {PersonalCardHeroArtwork} from '../services/personal/PersonalCardHeroArtwork';
 import {QrezaBrandMark} from './QrezaBrandMark';
 
 interface VisitorHomePageProps {
@@ -53,11 +54,11 @@ const CARD_CATEGORIES: readonly CardCategoryItem[] = [
     id: 'business',
     title: 'كروت شخصية',
     categoryMeta: 'الأعمال',
-    statusLabel: 'قريبًا',
-    availableNow: false,
+    statusLabel: 'متاح الآن',
+    availableNow: true,
     description:
-      'بطاقة تعريف رقمية تعرض الاسم والمسمى الوظيفي وطرق التواصل المعتمدة وروابط الأعمال بشكل منظم.',
-    highlights: 'هوية احترافية · إدارة أوقات العمل',
+      'بطاقة تعريف رقمية تعرض بيانات التواصل المعتمدة ومواعيد العمل وحفظ جهة الاتصال vCard عبر qreza.pages.dev.',
+    highlights: 'هوية احترافية · مواعيد العمل · vCard',
     icon: Briefcase,
   },
   {
@@ -175,7 +176,7 @@ const FAQ_ITEMS = [
   {
     question: 'هل جميع أنواع البطاقات الأخرى متاحة حاليًا؟',
     answer:
-      'خدمة كروت السيارة متاحة وتعمل فعليًا الآن على qreza.pages.dev، بينما بقية البطاقات (الشخصية، الهاتف، المنيو، الواي فاي، التاكسي، والنقل والشحن) وتطبيق الإدارة قيد التجهيز وستُطرح قريبًا.',
+      'خدمتا كروت السيارة والكروت الشخصية متاحتان وتعملان فعليًا الآن على qreza.pages.dev، بينما بقية البطاقات (الهاتف، المنيو، الواي فاي، التاكسي، والنقل والشحن) وتطبيق الإدارة قيد التجهيز وستُطرح قريبًا.',
   },
 ];
 
@@ -367,9 +368,9 @@ export function VisitorHomePage({
           <div className="pointer-events-none absolute bottom-10 -left-32 h-72 w-72 rounded-full bg-[#F3D37A]/10 blur-[110px]" />
 
           <div className="relative z-10 mx-auto max-w-6xl px-4 sm:px-6 lg:px-8">
-            <div className="grid grid-cols-1 items-center gap-8 lg:grid-cols-12 lg:gap-10">
+            <div className="grid grid-cols-1 items-center gap-8 lg:grid-cols-12 lg:gap-8">
               {/* Text Column */}
-              <div className="text-center lg:col-span-7 lg:text-right">
+              <div className="text-center lg:col-span-6 lg:text-right">
                 <p className="mb-3 text-[11px] font-bold tracking-wide text-[#F3D37A] sm:text-xs">
                   منصة QREZA للبطاقات الذكية وحماية الخصوصية
                 </p>
@@ -435,40 +436,84 @@ export function VisitorHomePage({
                 </div>
               </div>
 
-              {/* Luxury Non-QR Visual Showcase Card (Zero Fake/Scannable QR) */}
-              <div className="flex justify-center lg:col-span-5">
-                <div className="animate-float relative w-full max-w-[300px] sm:max-w-[330px]">
-                  <div className="pointer-events-none absolute inset-0 -z-10 scale-95 rounded-2xl bg-gradient-to-tr from-[#D4AF37]/20 via-transparent to-[#F3D37A]/15 blur-2xl" />
+              {/* Luxury Non-QR Visual Showcase Cards (Zero Fake/Scannable QR) */}
+              <div className="flex justify-center lg:col-span-6">
+                <div className="grid w-full max-w-[640px] grid-cols-1 gap-4 sm:grid-cols-2">
+                  {/* Car Card Showcase */}
+                  <div className="animate-float relative w-full">
+                    <div className="pointer-events-none absolute inset-0 -z-10 scale-95 rounded-2xl bg-gradient-to-tr from-[#D4AF37]/20 via-transparent to-[#F3D37A]/15 blur-2xl" />
 
-                  <div className="relative overflow-hidden rounded-2xl border border-[rgba(212,175,55,0.4)] bg-gradient-to-br from-[#1A1A20] via-[#111114] to-[#08080A] p-4 shadow-2xl shadow-black/80 sm:p-5">
-                    <div className="mb-3.5 flex items-center justify-between text-[11px]">
-                      <span className="font-bold tracking-widest text-[#F3D37A]">
-                        QREZA CAR CARD
-                      </span>
-                      <span className="font-semibold text-emerald-400">متاح الآن</span>
-                    </div>
-
-                    {/* Actual project vehicle illustration — no scannable QR */}
-                    <CarHeroArtwork />
-
-                    <div className="mt-3.5 space-y-2 border-t border-zinc-800/80 pt-3 text-[11px]">
-                      <div className="flex items-center justify-between text-zinc-300">
-                        <span className="text-zinc-400">جلسة العرض الآمنة</span>
-                        <span className="font-mono font-bold tabular-nums text-[#F3D37A]">
-                          02:00
+                    <div className="relative flex h-full flex-col overflow-hidden rounded-2xl border border-[rgba(212,175,55,0.4)] bg-gradient-to-br from-[#1A1A20] via-[#111114] to-[#08080A] p-4 shadow-2xl shadow-black/80">
+                      <div className="mb-3 flex items-center justify-between gap-2 text-[10px]">
+                        <span className="font-bold tracking-wider text-[#F3D37A]">
+                          QREZA CAR CARD
+                        </span>
+                        <span className="shrink-0 font-semibold text-emerald-400">
+                          متاح الآن
                         </span>
                       </div>
-                      <div className="flex items-center justify-between text-zinc-300">
-                        <span className="text-zinc-400">النطاق الرسمي المعتمد</span>
-                        <span dir="ltr" className="font-mono text-zinc-200">
-                          qreza.pages.dev
-                        </span>
+
+                      {/* Actual project vehicle illustration — no scannable QR */}
+                      <CarHeroArtwork />
+
+                      <div className="mt-3.5 space-y-2 border-t border-zinc-800/80 pt-3 text-[11px]">
+                        <div className="flex items-center justify-between gap-2 text-zinc-300">
+                          <span className="text-zinc-400">جلسة العرض الآمنة</span>
+                          <span className="font-mono font-bold tabular-nums text-[#F3D37A]">
+                            02:00
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between gap-2 text-zinc-300">
+                          <span className="text-zinc-400">النطاق الرسمي</span>
+                          <span dir="ltr" className="font-mono text-zinc-200">
+                            qreza.pages.dev
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="mt-3.5 flex items-center justify-center gap-1.5 rounded-xl border border-[rgba(212,175,55,0.22)] bg-[rgba(212,175,55,0.08)] px-2.5 py-2 text-[10px] font-semibold text-[#F3D37A]">
+                        <Lock className="h-3 w-3 shrink-0" aria-hidden="true" />
+                        <span>معاينة توضيحية · تعمل البطاقات الفعلية عبر الكارت المطبوع</span>
                       </div>
                     </div>
+                  </div>
 
-                    <div className="mt-4 flex items-center justify-center gap-1.5 rounded-xl border border-[rgba(212,175,55,0.22)] bg-[rgba(212,175,55,0.08)] px-3 py-2 text-[10px] font-semibold text-[#F3D37A]">
-                      <Lock className="h-3 w-3 shrink-0" aria-hidden="true" />
-                      <span>معاينة توضيحية · تعمل البطاقات الفعلية عبر الكارت المطبوع</span>
+                  {/* Personal Card Showcase */}
+                  <div className="animate-float relative w-full">
+                    <div className="pointer-events-none absolute inset-0 -z-10 scale-95 rounded-2xl bg-gradient-to-tr from-[#F3D37A]/15 via-transparent to-[#D4AF37]/20 blur-2xl" />
+
+                    <div className="relative flex h-full flex-col overflow-hidden rounded-2xl border border-[rgba(212,175,55,0.4)] bg-gradient-to-br from-[#1A1A20] via-[#111114] to-[#08080A] p-4 shadow-2xl shadow-black/80">
+                      <div className="mb-3 flex items-center justify-between gap-2 text-[10px]">
+                        <span className="font-bold tracking-wider text-[#F3D37A]">
+                          QREZA PERSONAL CARD
+                        </span>
+                        <span className="shrink-0 font-semibold text-emerald-400">
+                          متاح الآن
+                        </span>
+                      </div>
+
+                      {/* Matching executive personal card illustration — no scannable QR */}
+                      <PersonalCardHeroArtwork />
+
+                      <div className="mt-3.5 space-y-2 border-t border-zinc-800/80 pt-3 text-[11px]">
+                        <div className="flex items-center justify-between gap-2 text-zinc-300">
+                          <span className="text-zinc-400">حفظ جهة الاتصال</span>
+                          <span dir="ltr" className="font-mono font-bold text-[#F3D37A]">
+                            vCard
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between gap-2 text-zinc-300">
+                          <span className="text-zinc-400">النطاق الرسمي</span>
+                          <span dir="ltr" className="font-mono text-zinc-200">
+                            qreza.pages.dev
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="mt-3.5 flex items-center justify-center gap-1.5 rounded-xl border border-[rgba(212,175,55,0.22)] bg-[rgba(212,175,55,0.08)] px-2.5 py-2 text-[10px] font-semibold text-[#F3D37A]">
+                        <Lock className="h-3 w-3 shrink-0" aria-hidden="true" />
+                        <span>معاينة توضيحية · تعمل البطاقات الفعلية عبر الكارت المطبوع</span>
+                      </div>
                     </div>
                   </div>
                 </div>
@@ -530,7 +575,7 @@ export function VisitorHomePage({
                 استخدامات وأنواع <span className="text-gold-gradient">البطاقات الذكية</span>
               </h2>
               <p className="text-xs text-zinc-400 sm:text-sm">
-                خدمة كروت السيارة متاحة الآن، وبقية خدمات QREZA يجري تجهيزها للإطلاق قريبًا.
+                خدمتا كروت السيارة والكروت الشخصية متاحتان الآن، وبقية خدمات QREZA يجري تجهيزها للإطلاق قريبًا.
               </p>
             </div>
 
@@ -740,11 +785,11 @@ export function VisitorHomePage({
                 <span className="text-gold-gradient">خصوصية مركبتك</span>
               </h2>
               <p className="relative z-10 mx-auto mb-5 max-w-lg text-xs text-zinc-400 sm:text-sm">
-                تعمل صفحة زوار كروت السيارة مباشرة على{' '}
+                تعمل صفحات زوار كروت السيارة والكروت الشخصية مباشرة على{' '}
                 <span dir="ltr" className="font-semibold text-[#F3D37A]">
                   https://qreza.pages.dev
                 </span>{' '}
-                عند مسح أي بطاقة سيارة معتمدة، مع إتاحة بقية الخدمات وتطبيق الإدارة قريبًا.
+                عند مسح أي بطاقة معتمدة، مع إتاحة بقية الخدمات وتطبيق الإدارة قريبًا.
               </p>
               <div className="relative z-10 flex flex-col items-center justify-center gap-3 sm:flex-row">
                 <button
@@ -799,14 +844,14 @@ export function VisitorHomePage({
               كيف تبدأ مع QREZA؟
             </h3>
             <p className="mb-4 text-xs leading-relaxed text-zinc-400 sm:text-sm">
-              صفحة زوار كروت السيارة تعمل حاليًا مباشرةً عبر{' '}
+              صفحات زوار كروت السيارة والكروت الشخصية تعمل حاليًا مباشرةً عبر{' '}
               <span dir="ltr" className="font-semibold text-[#F3D37A]">
                 qreza.pages.dev
               </span>{' '}
-              عند مسح رمز QR المطبوع على السيارة دون الحاجة إلى تثبيت أي تطبيق.
+              عند مسح رمز QR المطبوع دون الحاجة إلى تثبيت أي تطبيق.
             </p>
             <div className="mb-5 rounded-xl border border-zinc-800 bg-[#0A0A0C] p-3.5 text-[11px] leading-relaxed text-zinc-300 sm:text-xs">
-              تطبيق المالك وروابط المتاجر الرسمية وبقية أنواع البطاقات (الشخصية، المفقودات، المنيو، الواي فاي، التاكسي، والنقل والشحن) ستُتاح <strong className="text-[#F3D37A]">قريبًا</strong>.
+              تطبيق المالك وروابط المتاجر الرسمية وبقية أنواع البطاقات (المفقودات، المنيو، الواي فاي، التاكسي، والنقل والشحن) ستُتاح <strong className="text-[#F3D37A]">قريبًا</strong>.
             </div>
             <button
               type="button"
